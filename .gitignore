@@ -3,6 +3,9 @@ samples/
 uploads/
 output/
 
+# WorkBuddy workspace metadata
+.workbuddy/
+
 # Python
 __pycache__/
 *.pyc
