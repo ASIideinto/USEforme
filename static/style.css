@@ -252,6 +252,16 @@ button { font-family: inherit; cursor: pointer; }
 .cmp-anno-sim { color: #6d28d9; }
 .rec-file { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
+/* response-to-reviewers disposition controls */
+.dispo-controls { display: flex; align-items: center; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.dispo-badge { display: inline-block; border-radius: 5px; padding: 1px 7px; font-size: 11px; white-space: nowrap; }
+.dispo-badge.dispo-待处理 { background: #fff7ed; border: 1px solid #fed7aa; color: #b45309; }
+.dispo-badge.dispo-已处理 { background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; }
+.dispo-badge.dispo-需复核 { background: #fdf2f8; border: 1px solid #fbcfe8; color: #be185d; }
+.dispo-status { font-size: 11px; padding: 2px 4px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--text); }
+.dispo-input { flex: 1; min-width: 120px; font-size: 11.5px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--text); }
+.dispo-input:focus { outline: none; border-color: var(--primary); }
+
 /* compare modal */
 .modal-mask {
   position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);

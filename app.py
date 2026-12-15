@@ -26,6 +26,7 @@ from reviewhub.extractors import (
     group_duplicate_comments,
 )
 from reviewhub.html_export import save_static_workbench, summarize_result
+from reviewhub.response import build_response, render_response_html
 
 BASE_DIR = Path(__file__).resolve().parent
 SAMPLES_DIR = BASE_DIR / "samples" / "real"
@@ -291,6 +292,44 @@ def api_brief_html(files: list[str] | None = Query(default=None), similar: str =
         media_type="text/html; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote('审阅简报_' + stamp + '.html')}"},
     )
+
+
+@app.post("/api/response_html")
+async def api_response_html(request: Request):
+    """Self-contained response-to-reviewers table (HTML download).
+
+    The request body is a JSON object: ``{"files": [...], "similar": "standard",
+    "dispositions": {"<key>": {"status": "已处理", "disposition": "..."}}}``.
+    ``dispositions`` carries the status/response the reviewer entered in the UI.
+    """
+    body = await request.json()
+    files = body.get("files")
+    similar = _similar_level(body.get("similar"))
+    results, records = _collect(files, similar_level=similar)
+    comments = [r for r in records if r.get("locatorType") == "comment"]
+    if not comments:
+        raise HTTPException(status_code=400, detail="没有可答复的批注，请先选择含批注的文件")
+    response_data = build_response(records, dispositions=body.get("dispositions"))
+    html = render_response_html(response_data)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=html,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote('审阅答复表_' + stamp + '.html')}"},
+    )
+
+
+@app.post("/api/response")
+async def api_response(request: Request):
+    """Structured response-to-reviewers table (JSON)."""
+    body = await request.json()
+    files = body.get("files")
+    similar = _similar_level(body.get("similar"))
+    results, records = _collect(files, similar_level=similar)
+    comments = [r for r in records if r.get("locatorType") == "comment"]
+    if not comments:
+        raise HTTPException(status_code=400, detail="没有可答复的批注，请先选择含批注的文件")
+    return build_response(records, dispositions=body.get("dispositions"))
 
 
 @app.get("/api/link")

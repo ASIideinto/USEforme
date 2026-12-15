@@ -15,6 +15,7 @@ const state = {
   compareFilter: 'all',
   revMode: 'markup',
   similarLevel: 'standard',
+  dispositions: {},
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -594,6 +595,63 @@ function filteredRecords() {
   });
 }
 
+function getDisposition(key) {
+  return state.dispositions[key] || { status: '待处理', disposition: '' };
+}
+
+const RESPONSE_STATUSES = ['待处理', '已处理', '需复核'];
+
+function buildDispositionControls(rec) {
+  const wrap = document.createElement('div');
+  wrap.className = 'dispo-controls';
+  const key = rec.key;
+
+  const badge = document.createElement('span');
+  badge.className = 'dispo-badge dispo-' + getDisposition(key).status;
+  badge.textContent = getDisposition(key).status;
+
+  function syncBadge() {
+    const d = getDisposition(key);
+    badge.className = 'dispo-badge dispo-' + d.status;
+    badge.textContent = d.status;
+  }
+
+  const sel = document.createElement('select');
+  sel.className = 'dispo-status';
+  sel.title = '该批注的处理状态';
+  RESPONSE_STATUSES.forEach((s) => {
+    const opt = document.createElement('option');
+    opt.value = s;
+    opt.textContent = s;
+    sel.appendChild(opt);
+  });
+  sel.value = getDisposition(key).status;
+  sel.addEventListener('click', (ev) => ev.stopPropagation());
+  sel.addEventListener('change', () => {
+    const d = getDisposition(key);
+    d.status = sel.value;
+    state.dispositions[key] = d;
+    syncBadge();
+  });
+
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'dispo-input';
+  input.placeholder = '填写处理说明（可选）';
+  input.value = getDisposition(key).disposition;
+  input.addEventListener('click', (ev) => ev.stopPropagation());
+  input.addEventListener('input', () => {
+    const d = getDisposition(key);
+    d.disposition = input.value;
+    state.dispositions[key] = d;
+  });
+
+  wrap.appendChild(badge);
+  wrap.appendChild(sel);
+  wrap.appendChild(input);
+  return wrap;
+}
+
 function renderRecords() {
   const list = $('#recordList');
   list.innerHTML = '';
@@ -655,6 +713,7 @@ function renderRecords() {
       anchor.className = 'rec-anchor';
       anchor.textContent = `批注原文：${r.anchorText || '（未锚定具体文本）'}`;
       card.appendChild(anchor);
+      card.appendChild(buildDispositionControls(r));
       const body = document.createElement('div');
       body.className = 'rec-text rec-context';
       body.textContent = r.text ? `上下文：${r.text}` : '';
@@ -1094,6 +1153,40 @@ function bindEvents() {
     }
   });
 
+  const btnResponse = $('#btnResponse');
+  if (btnResponse) btnResponse.addEventListener('click', async () => {
+    if (window.__INLINE__) { toast('离线快照不含答复表，请使用本地工作台服务导出'); return; }
+    const names = selectedNames();
+    if (!names.length) { toast('请先勾选要导出的文件'); return; }
+    const commentCount = state.records.filter(r => r.locatorType === 'comment').length;
+    if (!commentCount) { toast('当前没有可答复的批注（仅批注参与答复表）'); return; }
+    if (btnResponse.disabled) return;
+    btnResponse.disabled = true;
+    toast('正在生成逐条答复表，请稍候…');
+    try {
+      const res = await fetch('/api/response_html', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: names, similar: state.similarLevel, dispositions: state.dispositions }),
+      });
+      if (!res.ok) {
+        let msg = `导出失败 (${res.status})`;
+        try { const d = await res.json(); if (d.detail) msg = typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail); } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      if (!blob.size) throw new Error('导出文件为空');
+      const name = filenameFromDisposition(res.headers.get('Content-Disposition')) || '审阅答复表.html';
+      saveBlob(blob, name);
+      toast('已导出：' + name);
+    } catch (e) {
+      toast('导出失败：' + e.message + '，请重试');
+    } finally {
+      btnResponse.disabled = false;
+    }
+  });
+
   document.querySelectorAll('.filters .chip').forEach((chip) => {
     chip.addEventListener('click', () => {
       document.querySelectorAll('.filters .chip').forEach(c => c.classList.remove('active'));
@@ -1164,6 +1257,10 @@ async function boot() {
     if (up) up.hidden = true;
     const bh = $('#btnExportHtml');
     if (bh) bh.hidden = true;
+    const br = $('#btnResponse');
+    if (br) br.hidden = true;
+    const bb = $('#btnBrief');
+    if (bb) bb.hidden = true;
     const rt = document.querySelector('.redact-toggle');
     if (rt) rt.hidden = true;
     const slb = $('#similarLevelBox');
