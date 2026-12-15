@@ -95,6 +95,16 @@ class ExtractAndPreviewCase(ApiTestCase):
         self.assertEqual(r.json()["files"], [])
         self.assertEqual(r.json()["records"], [])
 
+    def test_extract_accepts_similar_level(self):
+        r = self.client.get("/api/extract?" + self._qs(["a.docx", "b.docx"]) + "&similar=loose")
+        self.assertEqual(r.status_code, 200)
+        self.assertGreater(len(r.json()["records"]), 0)
+
+    def test_invalid_similar_level_400(self):
+        r = self.client.get("/api/extract?files=a.docx&similar=bogus")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("similar", r.json()["detail"])
+
     def test_preview_docx(self):
         r = self.client.get("/api/preview", params={"file": "a.docx"})
         self.assertEqual(r.status_code, 200)

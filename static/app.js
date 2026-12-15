@@ -14,6 +14,7 @@ const state = {
   compare: null,
   compareFilter: 'all',
   revMode: 'markup',
+  similarLevel: 'standard',
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -222,7 +223,7 @@ async function refreshAll() {
     state.records = [];
     state.summaries = {};
   } else {
-    data = await api('/api/extract?' + qsFiles(names));
+    data = await api('/api/extract?' + qsFiles(names) + '&similar=' + state.similarLevel);
     state.records = data.records || [];
     state.summaries = {};
     for (const s of data.files || []) state.summaries[s.name] = s;
@@ -770,7 +771,7 @@ async function openCompare() {
   const names = docxSelectedNames();
   if (names.length < 2) { toast('请至少勾选两份 Word（.docx）文档后再对比'); return; }
   try {
-    const data = await api('/api/compare?' + qsFiles(names));
+    const data = await api('/api/compare?' + qsFiles(names) + '&similar=' + state.similarLevel);
     state.compare = data;
     state.compareFilter = 'all';
     document.querySelectorAll('#compareFilters .chip').forEach(c => c.classList.toggle('active', c.dataset.cfilter === 'all'));
@@ -1039,9 +1040,10 @@ function bindEvents() {
     if (btn.disabled) return;
     btn.disabled = true;
     const redact = $('#chkRedact') && $('#chkRedact').checked ? '&redact=1' : '';
+    const sim = '&similar=' + state.similarLevel;
     toast(redact ? '正在生成 Excel（已脱敏，隐藏本地路径）…' : '正在生成 Excel，请稍候…');
     try {
-      const name = await downloadFromUrl('/api/export?' + qsFiles(names) + redact, '审阅汇总.xlsx');
+      const name = await downloadFromUrl('/api/export?' + qsFiles(names) + redact + sim, '审阅汇总.xlsx');
       toast('已导出：' + name);
     } catch (e) {
       toast('导出失败：' + e.message + '，请重试');
@@ -1059,11 +1061,12 @@ function bindEvents() {
     if (btnHtml.disabled) return;
     btnHtml.disabled = true;
     const redact = $('#chkRedact') && $('#chkRedact').checked ? '&redact=1' : '';
+    const sim = '&similar=' + state.similarLevel;
     toast(redact
       ? '正在生成离线 HTML 工作台（已脱敏，隐藏本地路径），请稍候…'
       : '正在生成离线 HTML 工作台（含预览与 Excel），请稍候…');
     try {
-      const name = await downloadFromUrl('/api/export_html?' + qsFiles(names) + redact, '审阅工作台.html');
+      const name = await downloadFromUrl('/api/export_html?' + qsFiles(names) + redact + sim, '审阅工作台.html');
       toast('已导出：' + name);
     } catch (e) {
       toast('导出失败：' + e.message + '，请重试');
@@ -1082,7 +1085,7 @@ function bindEvents() {
     btnBrief.disabled = true;
     toast('正在生成审阅简报，请稍候…');
     try {
-      const name = await downloadFromUrl('/api/brief_html?' + qsFiles(names), '审阅简报.html');
+      const name = await downloadFromUrl('/api/brief_html?' + qsFiles(names) + '&similar=' + state.similarLevel, '审阅简报.html');
       toast('已导出：' + name);
     } catch (e) {
       toast('导出失败：' + e.message + '，请重试');
@@ -1097,6 +1100,20 @@ function bindEvents() {
       chip.classList.add('active');
       state.filter = chip.dataset.filter;
       renderRecords();
+    });
+  });
+  document.querySelectorAll('#similarLevelBox [data-similar]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const level = btn.dataset.similar;
+      if (level === state.similarLevel) return;
+      state.similarLevel = level;
+      document.querySelectorAll('#similarLevelBox [data-similar]').forEach(b => b.classList.toggle('active', b.dataset.similar === level));
+      toast('相似批注阈值已切换为「' + ({ strict: '严格', standard: '标准', loose: '宽松' }[level]) + '」，正在重新聚类…');
+      try {
+        await refreshAll();
+      } catch (e) {
+        toast('重新聚类失败：' + e.message);
+      }
     });
   });
   document.querySelectorAll('#revMode [data-revmode]').forEach((btn) => {
@@ -1149,6 +1166,8 @@ async function boot() {
     if (bh) bh.hidden = true;
     const rt = document.querySelector('.redact-toggle');
     if (rt) rt.hidden = true;
+    const slb = $('#similarLevelBox');
+    if (slb) slb.hidden = true;
     const h1 = document.querySelector('.brand h1');
     if (h1) h1.textContent = '审阅文本汇总工作台 · 离线快照';
     const sub = document.querySelector('.brand p');

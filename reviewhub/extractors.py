@@ -393,6 +393,13 @@ SIMILAR_CONTEXT_BODY_THRESHOLD = 0.5
 SIMILAR_CONTEXT_MIN_BODY = 3
 SIMILAR_CONTEXT_THRESHOLD = 0.8
 
+# Strictness presets: (body threshold, context-rescue body floor)
+SIMILAR_LEVELS: dict[str, tuple[float, float]] = {
+    "strict": (0.72, 0.60),
+    "standard": (0.62, 0.50),
+    "loose": (0.52, 0.40),
+}
+
 _NEGATION_CHARS = set("不没未无非勿别莫否")
 _COMMENT_PUNCT_RE = re.compile(
     r"[\s\u3000，。、；：？！,.;:?!\"'“”‘’（）()\[\]【】《》<>〈〉—–\-_/\\·…~|]+"
@@ -452,18 +459,22 @@ def _contexts_overlap(a: list[str], b: list[str]) -> bool:
     return False
 
 
-def cluster_similar_comments(records: list[dict]) -> None:
+def cluster_similar_comments(records: list[dict], level: str = "standard") -> None:
     """Cluster near-identical comment bodies on top of exact duplicate grouping.
 
     Mutates records in place: sets ``similarGroup`` (1-based frequency rank, only for
     clusters covering at least two distinct phrases), ``similarCount`` (total
     occurrences), ``similarFiles`` and ``similarTexts``. Non-comment records are reset.
 
-    Two comments are linked when their normalised bodies are close enough
-    (:data:`SIMILAR_COMMENT_THRESHOLD`), or — for short replies such as
-    "运行太差" / "运行不好" — when they share characters *and* their context
-    paragraph/anchor is the same. Negation flips ("同意" vs "不同意") never merge.
+    ``level`` selects the strictness preset (``strict`` / ``standard`` / ``loose``);
+    it controls the body-similarity threshold and the context-rescue body floor (see
+    :data:`SIMILAR_LEVELS`). Two comments are linked when their normalised bodies are
+    close enough, or — for short replies such as "运行太差" / "运行不好" — when they
+    share characters *and* their context paragraph/anchor is the same. Negation flips
+    ("同意" vs "不同意") never merge.
     """
+    body_threshold, context_floor = SIMILAR_LEVELS.get(level, SIMILAR_LEVELS["standard"])
+
     for r in records:
         r["similarGroup"] = None
         r["similarCount"] = 0
@@ -514,10 +525,10 @@ def cluster_similar_comments(records: list[dict]) -> None:
             if min(la, lb) / max(la, lb) < 0.4:
                 continue
             sim = _body_similarity(a["key"], b["key"])
-            if sim >= SIMILAR_COMMENT_THRESHOLD:
+            if sim >= body_threshold:
                 union(i, j)
                 continue
-            if sim < SIMILAR_CONTEXT_BODY_THRESHOLD:
+            if sim < context_floor:
                 continue
             if min(la, lb) <= SIMILAR_CONTEXT_MIN_BODY:
                 continue

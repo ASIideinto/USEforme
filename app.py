@@ -19,7 +19,12 @@ from fastapi.staticfiles import StaticFiles
 from reviewhub.brief import build_brief, render_brief_html
 from reviewhub.compare import build_compare
 from reviewhub.excel_export import save_workbook
-from reviewhub.extractors import cluster_similar_comments, extract_file, group_duplicate_comments
+from reviewhub.extractors import (
+    SIMILAR_LEVELS,
+    cluster_similar_comments,
+    extract_file,
+    group_duplicate_comments,
+)
 from reviewhub.html_export import save_static_workbench, summarize_result
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -86,15 +91,23 @@ def _resolve_names(files: Iterable[str] | None) -> list[str]:
     return wanted
 
 
-def _collect(files: Iterable[str] | None) -> tuple[list[dict], list[dict]]:
+def _collect(files: Iterable[str] | None, similar_level: str = "standard") -> tuple[list[dict], list[dict]]:
     names = _resolve_names(files)
     results = [_extract(n) for n in names]
     records = []
     for res in results:
         records.extend(res.get("records", []))
     group_duplicate_comments(records)
-    cluster_similar_comments(records)
+    cluster_similar_comments(records, level=similar_level)
     return results, records
+
+
+def _similar_level(value: str | None) -> str:
+    """Validate the similarity-clustering strictness query parameter."""
+    level = (value or "standard").strip().lower()
+    if level not in SIMILAR_LEVELS:
+        raise HTTPException(status_code=400, detail=f"similar 取值须为 {sorted(SIMILAR_LEVELS)} 之一")
+    return level
 
 
 @app.get("/")
@@ -139,8 +152,8 @@ async def api_upload(files: list[UploadFile] = File(...)):
 
 
 @app.get("/api/extract")
-def api_extract(files: list[str] | None = Query(default=None)):
-    results, records = _collect(files)
+def api_extract(files: list[str] | None = Query(default=None), similar: str = Query(default="standard")):
+    results, records = _collect(files, similar_level=_similar_level(similar))
     return {"files": [summarize_result(res) for res in results], "records": records}
 
 
@@ -182,8 +195,9 @@ def api_export(
     request: Request,
     files: list[str] | None = Query(default=None),
     redact: bool = Query(default=False),
+    similar: str = Query(default="standard"),
 ):
-    results, records = _collect(files)
+    results, records = _collect(files, similar_level=_similar_level(similar))
     if not records:
         raise HTTPException(status_code=400, detail="没有可导出的条目，请先选择包含内容的文件")
     local_paths = {}
@@ -202,8 +216,8 @@ def api_export(
 
 
 @app.get("/api/compare")
-def api_compare(files: list[str] | None = Query(default=None)):
-    results, records = _collect(files)
+def api_compare(files: list[str] | None = Query(default=None), similar: str = Query(default="standard")):
+    results, records = _collect(files, similar_level=_similar_level(similar))
     try:
         return build_compare(results, records)
     except ValueError as exc:
@@ -215,9 +229,10 @@ def api_export_html(
     request: Request,
     files: list[str] | None = Query(default=None),
     redact: bool = Query(default=False),
+    similar: str = Query(default="standard"),
 ):
     """Export a self-contained offline workbench HTML snapshot."""
-    results, records = _collect(files)
+    results, records = _collect(files, similar_level=_similar_level(similar))
     if not records:
         raise HTTPException(status_code=400, detail="没有可导出的条目，请先选择包含内容的文件")
     names = [res["file"] for res in results]
@@ -254,18 +269,18 @@ def api_export_html(
 
 
 @app.get("/api/brief")
-def api_brief(files: list[str] | None = Query(default=None)):
+def api_brief(files: list[str] | None = Query(default=None), similar: str = Query(default="standard")):
     """Structured review brief (JSON) for the selected files."""
-    results, records = _collect(files)
+    results, records = _collect(files, similar_level=_similar_level(similar))
     if not records:
         raise HTTPException(status_code=400, detail="没有可汇总的条目，请先选择包含内容的文件")
     return build_brief(results, records)
 
 
 @app.get("/api/brief_html")
-def api_brief_html(files: list[str] | None = Query(default=None)):
+def api_brief_html(files: list[str] | None = Query(default=None), similar: str = Query(default="standard")):
     """Self-contained single-page review brief (HTML download)."""
-    results, records = _collect(files)
+    results, records = _collect(files, similar_level=_similar_level(similar))
     if not records:
         raise HTTPException(status_code=400, detail="没有可汇总的条目，请先选择包含内容的文件")
     brief = build_brief(results, records)

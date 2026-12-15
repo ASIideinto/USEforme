@@ -204,6 +204,9 @@ button { font-family: inherit; cursor: pointer; }
   padding: 4px 10px; font-size: 12px; color: var(--text);
 }
 .chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.similar-level { display: flex; gap: 6px; padding: 4px 10px 8px; border-bottom: 1px solid var(--border); align-items: center; flex: 0 0 auto; }
+.similar-level .muted { font-size: 11px; }
+.similar-level .chip { padding: 2px 9px; font-size: 11px; }
 #searchInput {
   flex: 1 1 110px; min-width: 80px; border: 1px solid var(--border); border-radius: 999px;
   padding: 5px 10px; font-size: 12px; font-family: inherit; outline: none;

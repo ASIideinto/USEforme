@@ -64,6 +64,12 @@
         <button class="chip" data-filter="note">备注信息</button>
         <input id="searchInput" placeholder="搜索文本 / 批注 / 修订 / 批注人 / ID">
       </div>
+      <div class="similar-level" id="similarLevelBox" title="相似批注聚类严格度：严格合并更少，宽松合并更多">
+        <span class="muted">相似阈值</span>
+        <button class="chip" data-similar="strict">严格</button>
+        <button class="chip active" data-similar="standard">标准</button>
+        <button class="chip" data-similar="loose">宽松</button>
+      </div>
       <div id="recordList" class="record-list"></div>
     </aside>
   </main>

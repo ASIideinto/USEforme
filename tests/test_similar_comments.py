@@ -134,6 +134,33 @@ class SimilarCommentTest(unittest.TestCase):
         self.assertIsNone(only["similarGroup"])
         self.assertEqual(only["similarCount"], 0)
 
+    def test_strictness_levels_control_merging(self):
+        # "补充参考文献" / "增加参考文献" -> body sim 0.667
+        # strict(0.72) does NOT merge; loose(0.52) merges. Contexts differ so the
+        # context-rescue path (>=0.6 floor) cannot pull them together either.
+        s1 = make_record(file="a.docx", locator="comment-2", note="补充参考文献", text="第一章引言")
+        s2 = make_record(file="b.docx", locator="comment-3", note="增加参考文献", text="另一段完全不同的正文")
+
+        strict_recs = [s1, s2]
+        cluster_similar_comments(strict_recs, level="strict")
+        self.assertIsNone(strict_recs[0]["similarGroup"])
+        self.assertIsNone(strict_recs[1]["similarGroup"])
+
+        loose_recs = [s1, s2]
+        cluster_similar_comments(loose_recs, level="loose")
+        self.assertEqual(loose_recs[0]["similarGroup"], 1)
+        self.assertEqual(loose_recs[1]["similarGroup"], 1)
+
+    def test_unknown_level_falls_back_to_standard(self):
+        para = "组装 Arduino 智能小车，实现正常运行。"
+        r1 = make_record(file="a.docx", locator="comment-0", note="运行太差", text=para)
+        r2 = make_record(file="b.docx", locator="comment-1", note="运行不好", text=para)
+        records = [r1, r2]
+        cluster_similar_comments(records, level="bogus")
+        # standard behaviour: the short-variant pair still clusters via context rescue
+        self.assertEqual(r1["similarGroup"], 1)
+        self.assertEqual(r2["similarGroup"], 1)
+
 
 class SimilarCommentExcelTest(unittest.TestCase):
     def test_detail_column_and_stats_block(self):
