@@ -42,6 +42,19 @@ python app.py --port 8080    # 自定义端口
 - 勾选多个文件 → 右侧汇总明细 → 「导出 Excel」
 - Excel 里的跳转链接需要工作台处于运行状态
 
+## 测试
+
+最小回归测试使用标准库 `unittest`，不需要额外安装测试框架：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+- `tests/test_extractors.py`：用内存构造的最小 eddx / docx / pdf 样本验证抽取器、图例回退、批注与标红字段、PDF 页面渲染
+- `tests/test_duplicate_comments.py`：批注重复分组（仅批注参与、忽略空白与大小写、跨文件、非批注不参与）
+- `tests/test_excel_export.py`：明细表头与行数、跳转超链接、本地路径链接、重复批注列、统计表重复汇总
+- `tests/test_real_samples.py`：`samples/real/` 四份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
+
 ## 目录结构
 
 ```
@@ -53,6 +66,9 @@ reviewhub/
   excel_export.py           Excel 导出（明细 + 统计、超链接、批注重复汇总）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
+tests/
+  _fixtures.py              合成最小样本与通用测试工具
+  test_*.py                 抽取器 / 批注重复分组 / Excel 导出 / 真实样本回归
 samples/                   本地样本目录（已 gitignore）
 uploads/                   页面「上传文件」保存目录（已 gitignore）
 output/                    导出的 Excel（已 gitignore）
