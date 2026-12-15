@@ -3,10 +3,21 @@ samples/
 uploads/
 output/
 
-# WorkBuddy workspace metadata
+# WorkBuddy workspace metadata and ephemeral canvas/session state
 .workbuddy/
+*.miora
 
 # Python
 __pycache__/
 *.pyc
 .venv/
+venv/
+env/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+.idea/
+.vscode/
