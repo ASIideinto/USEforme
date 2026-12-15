@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from reviewhub.compare import build_compare
 from reviewhub.excel_export import save_workbook
-from reviewhub.extractors import extract_file, group_duplicate_comments
+from reviewhub.extractors import cluster_similar_comments, extract_file, group_duplicate_comments
 from reviewhub.html_export import save_static_workbench, summarize_result
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -91,6 +91,7 @@ def _collect(files: Iterable[str] | None) -> tuple[list[dict], list[dict]]:
     for res in results:
         records.extend(res.get("records", []))
     group_duplicate_comments(records)
+    cluster_similar_comments(records)
     return results, records
 
 

@@ -225,6 +225,7 @@ button { font-family: inherit; cursor: pointer; }
 .badge.cat-修订-插入 { background: #dbeafe; border-color: #bfdbfe; color: #1d4ed8; }
 .badge.cat-修订-删除 { background: #fee4e2; border-color: #fecaca; color: #b42318; }
 .badge.badge-dup { background: #fff7ed; border-color: #fed7aa; color: #b45309; }
+.badge.badge-sim { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
 .rec-id { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; }
 .rec-text { line-height: 1.55; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
 .rec-marked { margin-top: 5px; font-size: 12px; color: var(--red); background: var(--red-soft); border-radius: 6px; padding: 3px 7px; }
@@ -236,6 +237,8 @@ button { font-family: inherit; cursor: pointer; }
 .rec-rev-ins { color: #1d4ed8; background: #eff6ff; border-left: 3px solid #2563eb; }
 .rec-rev-del { color: #b91c1c; background: #fef2f2; border-left: 3px solid #dc2626; text-decoration: line-through; }
 .rec-dup { margin-top: 5px; font-size: 11px; color: #b45309; }
+.rec-sim { margin-top: 4px; font-size: 11px; color: #6d28d9; }
+.cmp-anno-sim { color: #6d28d9; }
 .rec-file { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
 /* compare modal */

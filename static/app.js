@@ -557,10 +557,11 @@ function filteredRecords() {
     if (r.file !== state.active) return false;
     if (state.filter === 'red' && !(r.marked && r.marked.length)) return false;
     if (state.filter === 'comment' && r.locatorType !== 'comment') return false;
+    if (state.filter === 'similar' && !r.similarGroup) return false;
     if (state.filter === 'revision' && r.locatorType !== 'revision') return false;
     if (state.filter === 'note' && r.category !== '备注信息') return false;
     if (kw) {
-      const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file} ${r.note || ''} ${r.author || ''} ${r.anchorText || ''} ${r.revisionText || ''}`.toLowerCase();
+      const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file} ${r.note || ''} ${r.author || ''} ${r.anchorText || ''} ${r.revisionText || ''} ${(r.similarTexts || []).join(' ')}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
@@ -605,6 +606,13 @@ function renderRecords() {
       dup.className = 'badge badge-dup';
       dup.textContent = `重复批注×${r.commentCount}` + (r.commentGroup ? `（组${r.commentGroup}）` : '');
       top.appendChild(dup);
+    }
+    if (r.locatorType === 'comment' && r.similarGroup) {
+      const sim = document.createElement('span');
+      sim.className = 'badge badge-sim';
+      sim.textContent = `相似批注×${r.similarCount}（S${r.similarGroup}）`;
+      sim.title = (r.similarTexts || []).join(' / ');
+      top.appendChild(sim);
     }
     card.appendChild(top);
 
@@ -655,6 +663,13 @@ function renderRecords() {
       d.className = 'rec-dup';
       d.textContent = `相同批注文案出现 ${r.commentCount} 处，涉及：${r.commentFiles.join('、')}`;
       card.appendChild(d);
+    }
+    if (r.locatorType === 'comment' && r.similarGroup) {
+      const s = document.createElement('div');
+      s.className = 'rec-sim';
+      const variants = (r.similarTexts || []).join(' / ');
+      s.textContent = `相似批注共 ${r.similarCount} 处` + (variants ? `，表述：${variants}` : '');
+      card.appendChild(s);
     }
     const f = document.createElement('div');
     f.className = 'rec-file';
@@ -901,8 +916,15 @@ function renderCompareRows() {
               dup.textContent = `重复×${ann.commentCount}`;
               btn.appendChild(dup);
             }
+            if (ann.type === 'comment' && ann.similarGroup) {
+              const sim = document.createElement('span');
+              sim.className = 'cmp-anno-dup cmp-anno-sim';
+              sim.textContent = `相似×${ann.similarCount}`;
+              btn.appendChild(sim);
+            }
             const tip = ann.type === 'comment'
               ? `批注原文：${ann.anchorText || ann.text || ''}\n${ann.note || ''}`
+                + (ann.similarGroup && (ann.similarTexts || []).length ? `\n相似组S${ann.similarGroup}（${ann.similarTexts.join(' / ')}）` : '')
               : ann.type === 'red'
                 ? `标红：${ann.markedText || ''}\n上下文：${ann.text || ''}`
                 : `${ann.revisionType === 'delete' ? '删除' : '插入'}：${ann.revisionText || ''}\n修订后原文：${ann.text || ''}`;

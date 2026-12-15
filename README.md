@@ -16,12 +16,13 @@
   - **修订模式**（tracked changes）：抽取 `w:ins` / `w:moveTo`（修订-插入）与 `w:del` / `w:moveFrom`（修订-删除），记录修订人、时间、修订内容及修订后段落全文；被删除的文字不计入正文、标红和批注锚点
   - **标红文字**：红色系字体颜色（如 `#ff0000`），同一段落内相邻红字合并为一条
   - **批注重复文案汇总**：跨文件/同文件内相同批注文案（忽略空白）归为同一重复组；图形/文档正文/修订不做重复筛查
+  - **相似批注聚类**：在重复组之上把表述略有差异的近似意见归为一组（如「运行太差」/「运行不好」：短句同上下文或长句高相似度；「同意」/「不同意」这类否定翻转不会合并），给出相似组编号、出现次数与全部表述
 - `.pdf`：PyMuPDF 解析，逐页提取
   - **批注**：高亮 / 下划线 / 波浪线 / 删除线 / 便签 / 自由文本 / 形状等注解的内容、批注人、批注时间、锚定原文与所在行上下文、高亮/批注矩形
   - **标红文字**：红色字体颜色（如 `#ff0000`），同一行相邻红字合并为一条，保留所在行上下文
-  - 与 Word 批注一起参与**批注重复文案汇总**（同文案跨格式也会归组）
+  - 与 Word 批注一起参与**批注重复文案汇总**与**相似批注聚类**（同文案/近似表述跨格式也会归组）
 - 左侧文件列表、中间预览（eddx 自绘页面 / docx 文档版式渲染 / pdf 按页图片 + 批注/标红浮层，支持缩放）、右侧抽取明细
-- 筛选：全部 / 含标红 / 批注 / 修订 / 备注信息 + 关键词搜索（文本、批注、修订、批注人、ID）
+- 筛选：全部 / 含标红 / 批注 / 相似批注 / 修订 / 备注信息 + 关键词搜索（文本、批注、修订、批注人、ID）
 - 点击明细卡片或预览中的形状/批注锚点/修订文本/标红文本/PDF 浮层 → 双向定位并高亮（修订插入为蓝色下划线、删除为红色删除线）
 - **对比审阅**（选中至少两份 `.docx` 后点击右上角「对比审阅」，或直接打开 `/?compare=1`）：
   - 按段落内容对齐多份 Word 文档（`difflib` 序列匹配 + 相似度动态规划配对），并排列出每份文档的段落文本
@@ -30,8 +31,8 @@
   - 可按 全部段落 / 有标注 / 多人关注 / 文本不同 筛选；离线 HTML 快照同样内嵌对比数据
   - 当前对比仅针对 `.docx`；其他格式不参与
 - **导出 Excel**：
-  - `明细` 表（21 列）：序号、文件名、页、定位ID、类型、分类、原文全文、标红片段、标红颜色、批注内容、批注/修订人、批注/修订时间、锚定原文、修订内容、重复批注、X/Y/宽/高、跳转链接、本地文件路径
-  - `统计` 表：按文件 × 分类的数量汇总、含标红统计、**批注重复汇总**（重复组 / 批注内容 / 出现次数 / 批注人 / 涉及文件）、**Word 修订汇总**（按修订人统计插入/删除条数）
+  - `明细` 表（22 列）：序号、文件名、页、定位ID、类型、分类、原文全文、标红片段、标红颜色、批注内容、批注/修订人、批注/修订时间、锚定原文、修订内容、重复批注、相似批注、X/Y/宽/高、跳转链接、本地文件路径
+  - `统计` 表：按文件 × 分类的数量汇总、含标红统计、**批注重复汇总**（重复组 / 批注内容 / 出现次数 / 批注人 / 涉及文件）、**批注相似聚类**（按出现次数排序：相似组 / 代表文案 / 出现次数 / 批注人 / 全部表述 / 涉及文件）、**Word 修订汇总**（按修订人统计插入/删除条数）
   - 「跳转链接」为工作台 URL（`/view?file=...&page=...&shape=...`，shape 即定位ID），在 Excel 中点击即可打开浏览器定位并高亮；「本地文件路径」为本地文件超链接备用
 - **导出离线 HTML 工作台**（`/api/export_html` 或页面右上角按钮）：
   - 把当前勾选文件的抽取记录、预览数据（eddx 页面结构 / docx 段落块 / PDF 页面图）、内嵌的 Excel 汇总打包成**单个自包含 `.html`**（样式与脚本全部内联，无外部请求），双击即可离线打开
@@ -69,6 +70,7 @@ python -m unittest discover -s tests -v
 
 - `tests/test_extractors.py`：用内存构造的最小 eddx / docx / pdf 样本验证抽取器、图例回退、批注与标红字段、Word 修订（w:ins / w:del）、PDF 页面渲染
 - `tests/test_duplicate_comments.py`：批注重复分组（仅批注参与、忽略空白与大小写、跨文件、非批注不参与）
+- `tests/test_similar_comments.py`：相似批注聚类（同上下文短句、高相似长句、否定不合并、按频次编号、非批注忽略、字段重置、真实样本对、Excel 相似列与统计块）
 - `tests/test_excel_export.py`：明细表头与行数、修订内容列、跳转超链接、本地路径链接、重复批注列、统计表重复汇总与修订汇总
 - `tests/test_html_export.py`：离线快照内联数据完整性（记录 / 预览 / PDF 页面图 / 内嵌 Excel / 内嵌对比）、无外部静态引用、payload 不逃逸 `script` 标签、输出文件名唯一
 - `tests/test_compare.py`：段落对齐（相同 / 替换 / 插入 / 仅单侧有段落）、相似度配对、批注/标红/修订挂载、多人关注与文本差异统计、需至少两份 docx
@@ -80,17 +82,17 @@ python -m unittest discover -s tests -v
 app.py                      FastAPI 服务 / API / 静态页面托管
 start.bat                   Windows 一键启动（检查依赖 → 启动服务 → 打开浏览器）
 reviewhub/
-  extractors.py             统一记录模型 + .eddx 解析器 + 图例识别 + 标红判定 + 批注重复分组
+  extractors.py             统一记录模型 + .eddx 解析器 + 图例识别 + 标红判定 + 批注重复/相似聚类
   docx_extract.py           .docx 批注 / 修订 / 标红 / 预览块解析器
   pdf_extract.py            .pdf 批注 / 标红 / 页面渲染解析器
-  excel_export.py           Excel 导出（明细 + 统计、超链接、批注重复汇总）
+  excel_export.py           Excel 导出（明细 + 统计、超链接、批注重复汇总与相似聚类）
   html_export.py            离线单文件 HTML 工作台快照（内联记录 / 预览 / PDF 页面图 / Excel / 对比）
   compare.py                多人审阅对比（docx 段落对齐 + 逐段标注挂载）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
 tests/
   _fixtures.py              合成最小样本与通用测试工具
-  test_*.py                 抽取器 / 批注重复分组 / Excel 导出 / 离线 HTML / 文档对比 / 真实样本回归
+  test_*.py                 抽取器 / 批注重复与相似聚类 / Excel 导出 / 离线 HTML / 文档对比 / 真实样本回归
 samples/                   本地样本目录（已 gitignore）
 uploads/                   页面「上传文件」保存目录（已 gitignore）
 output/                    导出的 Excel（已 gitignore）
@@ -122,7 +124,7 @@ output/                    导出的 Excel（已 gitignore）
 ## 后续接入约定
 
 - `reviewhub/extractors.py::extract_file(path)` 按扩展名分发（`.eddx` / `.docx` / `.pdf`）
-- 统一记录模型字段：`locator/locatorType/shapeType/category/text/marked/markedText/note/author/commentDate/anchorText/revisionText/revisionType/commentGroup/commentCount`，PDF 额外带 `rects` 浮层矩形
+- 统一记录模型字段：`locator/locatorType/shapeType/category/text/marked/markedText/note/author/commentDate/anchorText/revisionText/revisionType/commentGroup/commentCount/similarGroup/similarCount/similarFiles/similarTexts`，PDF 额外带 `rects` 浮层矩形
 - 修订记录：`locatorType="revision"`、`revisionType` 为 `insert` / `delete`、`revisionText` 为修订片段、`author` / `commentDate` 复用为修订人 / 修订时间
-- 重复文案汇总**只针对批注**，由 `group_duplicate_comments(records)` 在合并多文件记录后统一计算；eddx 图形文本、文档正文与修订不做重复筛查
+- 重复文案汇总**只针对批注**，由 `group_duplicate_comments(records)` 在合并多文件记录后统一计算，随后 `cluster_similar_comments(records)` 做近似表述聚类；eddx 图形文本、文档正文与修订不做重复筛查
 - 预览与跳转：eddx 用自绘 HTML/SVG 预览按形状 ID 高亮定位；docx 用段落版式预览按定位ID 高亮锚点/修订/标红；pdf 用页面渲染图 + 坐标浮层定位；Excel 跳转链接格式统一不变

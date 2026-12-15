@@ -19,6 +19,7 @@ RED_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="C00000")
 INS_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="1D4ED8")
 REV_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="C00000")
 AMBER_FONT = Font(name="Microsoft YaHei", size=10, color="B45309")
+SIM_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="6D28D9")
 THIN = Side(style="thin", color="D0D7DE")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 WRAP = Alignment(vertical="top", wrap_text=True)
@@ -40,6 +41,7 @@ HEADERS = [
     ("锚定原文", 24),
     ("修订内容", 26),
     ("重复批注", 12),
+    ("相似批注", 16),
     ("X", 9),
     ("Y", 9),
     ("宽", 9),
@@ -48,12 +50,13 @@ HEADERS = [
     ("本地文件路径", 46),
 ]
 
-CENTER_COLS = {1, 2, 3, 4, 5, 16, 17, 18, 19}
+CENTER_COLS = {1, 2, 3, 4, 5, 17, 18, 19, 20}
 RED_COL = 8
 REV_COL = 14
 DUP_COL = 15
-LINK_COL = 20
-PATH_COL = 21
+SIM_COL = 16
+LINK_COL = 21
+PATH_COL = 22
 
 
 def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, str] | None = None) -> Workbook:
@@ -84,6 +87,12 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
             f"组{r['commentGroup']} ×{dup_count}"
             if r.get("commentGroup") and dup_count > 1 else ""
         )
+        sim = ""
+        if r.get("locatorType") == "comment" and r.get("similarGroup"):
+            variants = r.get("similarTexts") or []
+            sim = f"相似组S{r['similarGroup']} ×{r.get('similarCount', 1)}"
+            if len(variants) > 1:
+                sim += f"（{len(variants)}种表述）"
         values = [
             i,
             r["file"],
@@ -100,6 +109,7 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
             r.get("anchorText", ""),
             r.get("revisionText", ""),
             dup,
+            sim,
             r.get("x", 0), r.get("y", 0), r.get("w", 0), r.get("h", 0),
             "跳转到工作台",
             path,
@@ -120,6 +130,9 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
         dup_cell = ws.cell(row=row, column=DUP_COL)
         if dup:
             dup_cell.font = AMBER_FONT
+        sim_cell = ws.cell(row=row, column=SIM_COL)
+        if sim:
+            sim_cell.font = SIM_FONT
         link_cell = ws.cell(row=row, column=LINK_COL)
         link_cell.hyperlink = jump_url
         link_cell.font = LINK_FONT
@@ -210,9 +223,46 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
         st.cell(row=row + 2, column=1, value="（无重复批注）")
         last_dup = row + 2
 
+    # Similar-comment clusters (comments only): near-identical wording across reviewers
+    sim_groups: dict[int, list[dict]] = {}
+    for r in records:
+        if r.get("locatorType") == "comment" and r.get("similarGroup"):
+            sim_groups.setdefault(int(r["similarGroup"]), []).append(r)
+    row = last_dup + 3
+    st.cell(row=row, column=1, value="批注相似聚类（近似表述归组，按出现次数排序）").font = BOLD_FONT
+    sim_headers = ["相似组", "代表文案", "出现次数", "批注人", "全部表述", "涉及文件"]
+    for j, name in enumerate(sim_headers, start=1):
+        c = st.cell(row=row + 1, column=j, value=name)
+        c.font = HEADER_FONT
+        c.fill = HEADER_FILL
+        c.alignment = CENTER
+    if sim_groups:
+        for offset, (gid, members) in enumerate(sorted(sim_groups.items()), start=row + 2):
+            variants = sorted({(m.get("note") or "").strip() for m in members if (m.get("note") or "").strip()})
+            counts = Counter((m.get("note") or "").strip() for m in members)
+            representative = max(variants, key=lambda t: (counts.get(t, 0), -len(t))) if variants else ""
+            authors = "、".join(sorted({m.get("author", "") for m in members if m.get("author")}))
+            files_in = "、".join(sorted({m["file"] for m in members}))
+            st.cell(row=offset, column=1, value=f"相似组S{gid}").alignment = CENTER
+            c = st.cell(row=offset, column=2, value=representative)
+            c.font = BODY_FONT
+            c.alignment = WRAP
+            st.cell(row=offset, column=3, value=len(members)).alignment = CENTER
+            st.cell(row=offset, column=4, value=authors).font = BODY_FONT
+            c = st.cell(row=offset, column=5, value=" / ".join(variants))
+            c.font = BODY_FONT
+            c.alignment = WRAP
+            c = st.cell(row=offset, column=6, value=files_in)
+            c.font = BODY_FONT
+            c.alignment = WRAP
+        last_sim = row + 1 + len(sim_groups)
+    else:
+        st.cell(row=row + 2, column=1, value="（无相似批注）")
+        last_sim = row + 2
+
     # Tracked-change summary (Word revisions, by reviewer)
     rev_records = [r for r in records if r.get("locatorType") == "revision"]
-    row = last_dup + 3
+    row = last_sim + 3
     st.cell(row=row, column=1, value="Word 修订汇总（按修订人）").font = BOLD_FONT
     for j, name in enumerate(["修订人", "插入", "删除", "合计"], start=1):
         c = st.cell(row=row + 1, column=j, value=name)
@@ -235,7 +285,7 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
     st.column_dimensions["A"].width = 30
     for j in range(2, len(categories) + 4):
         st.column_dimensions[get_column_letter(j)].width = 16
-    for j, width in ((2, 30), (3, 10), (4, 24), (5, 40)):
+    for j, width in ((2, 30), (3, 10), (4, 24), (5, 40), (6, 36)):
         if j >= len(categories) + 2:
             current = st.column_dimensions[get_column_letter(j)].width
             st.column_dimensions[get_column_letter(j)].width = max(current or 0, width)

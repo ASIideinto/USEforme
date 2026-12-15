@@ -25,15 +25,22 @@ Unified record model (one row in the Excel export):
         "revisionType": "",          # "insert" | "delete" for Word tracked changes
         "commentGroup": None,        # duplicate-comment consolidation (comments only)
         "commentCount": 1,           # duplicate-comment consolidation (comments only)
+        "similarGroup": None,        # near-identical comment clusters (comments only)
+        "similarCount": 0,           # occurrences in the similarity cluster
+        "similarFiles": [...],       # files involved in the similarity cluster
+        "similarTexts": [...],       # distinct phrases inside the similarity cluster
     }
 
-Duplicate text screening applies ONLY to comment bodies; diagram/shape text is never
-deduplicated. Grouping is done across the selected files by
-``group_duplicate_comments(records)``.
+Text screening applies ONLY to comment bodies; diagram/shape text is never
+deduplicated. Exact duplicates are grouped across the selected files by
+``group_duplicate_comments(records)``; near-identical wording is then clustered by
+``cluster_similar_comments(records)``.
 """
 from __future__ import annotations
 
+import difflib
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -379,6 +386,167 @@ def group_duplicate_comments(records: list[dict]) -> None:
             m["commentGroup"] = gid
             m["commentCount"] = len(members)
             m["commentFiles"] = files
+
+
+SIMILAR_COMMENT_THRESHOLD = 0.62
+SIMILAR_CONTEXT_BODY_THRESHOLD = 0.5
+SIMILAR_CONTEXT_MIN_BODY = 3
+SIMILAR_CONTEXT_THRESHOLD = 0.8
+
+_NEGATION_CHARS = set("不没未无非勿别莫否")
+_COMMENT_PUNCT_RE = re.compile(
+    r"[\s\u3000，。、；：？！,.;:?!\"'“”‘’（）()\[\]【】《》<>〈〉—–\-_/\\·…~|]+"
+)
+
+
+def _norm_comment(text: str | None) -> str:
+    """Normalise a comment body for similarity comparison (NFKC, no punctuation/space)."""
+    t = unicodedata.normalize("NFKC", text or "").lower()
+    return _COMMENT_PUNCT_RE.sub("", t)
+
+
+def _negation_conflict(a: str, b: str) -> bool:
+    """True when one phrase negates the other, e.g. "同意" vs "不同意"."""
+    neg_a = bool(a) and a[0] in _NEGATION_CHARS
+    neg_b = bool(b) and b[0] in _NEGATION_CHARS
+    if neg_a == neg_b:
+        return False
+    if neg_a:
+        stem, other = a[1:], b
+    else:
+        stem, other = b[1:], a
+    if not stem:
+        return True
+    return stem == other or stem in other or other in stem
+
+
+def _body_similarity(a: str, b: str) -> float:
+    """Combine sequence ratio with character Dice; short Chinese phrases score fairly."""
+    if a == b:
+        return 1.0
+    if not a or not b or _negation_conflict(a, b):
+        return 0.0
+    ratio = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    shared = len(set(a) & set(b))
+    dice = 2.0 * shared / (len(a) + len(b))
+    return max(ratio, dice)
+
+
+def _comment_contexts(rec: dict) -> list[str]:
+    keys = []
+    for field in ("text", "anchorText"):
+        key = _norm_comment(rec.get(field))
+        if len(key) >= 4:
+            keys.append(key)
+    return keys
+
+
+def _contexts_overlap(a: list[str], b: list[str]) -> bool:
+    for x in a:
+        for y in b:
+            if x == y:
+                return True
+            if len(x) >= 6 and len(y) >= 6:
+                if difflib.SequenceMatcher(None, x, y, autojunk=False).ratio() >= SIMILAR_CONTEXT_THRESHOLD:
+                    return True
+    return False
+
+
+def cluster_similar_comments(records: list[dict]) -> None:
+    """Cluster near-identical comment bodies on top of exact duplicate grouping.
+
+    Mutates records in place: sets ``similarGroup`` (1-based frequency rank, only for
+    clusters covering at least two distinct phrases), ``similarCount`` (total
+    occurrences), ``similarFiles`` and ``similarTexts``. Non-comment records are reset.
+
+    Two comments are linked when their normalised bodies are close enough
+    (:data:`SIMILAR_COMMENT_THRESHOLD`), or — for short replies such as
+    "运行太差" / "运行不好" — when they share characters *and* their context
+    paragraph/anchor is the same. Negation flips ("同意" vs "不同意") never merge.
+    """
+    for r in records:
+        r["similarGroup"] = None
+        r["similarCount"] = 0
+        r.pop("similarFiles", None)
+        r.pop("similarTexts", None)
+
+    items: list[dict] = []
+    by_key: dict[str, dict] = {}
+    for r in records:
+        if r.get("locatorType") != "comment":
+            continue
+        key = _norm_comment(r.get("note", ""))
+        if not key:
+            continue
+        item = by_key.get(key)
+        if item is None:
+            item = {
+                "key": key,
+                "records": [],
+                "contexts": [],
+            }
+            by_key[key] = item
+            items.append(item)
+        item["records"].append(r)
+        item["contexts"].extend(_comment_contexts(r))
+
+    n = len(items)
+    if n < 2:
+        return
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i: int, j: int) -> None:
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[rj] = ri
+
+    for i in range(n):
+        a = items[i]
+        for j in range(i + 1, n):
+            b = items[j]
+            la, lb = len(a["key"]), len(b["key"])
+            if min(la, lb) / max(la, lb) < 0.4:
+                continue
+            sim = _body_similarity(a["key"], b["key"])
+            if sim >= SIMILAR_COMMENT_THRESHOLD:
+                union(i, j)
+                continue
+            if sim < SIMILAR_CONTEXT_BODY_THRESHOLD:
+                continue
+            if min(la, lb) <= SIMILAR_CONTEXT_MIN_BODY:
+                continue
+            if len(set(a["key"]) & set(b["key"])) < 2:
+                continue
+            if _contexts_overlap(a["contexts"], b["contexts"]):
+                union(i, j)
+
+    components: dict[int, list[dict]] = {}
+    for i, item in enumerate(items):
+        components.setdefault(find(i), []).append(item)
+
+    clusters = [members for members in components.values() if len(members) >= 2]
+
+    def sort_key(members: list[dict]):
+        notes = [m["records"][0].get("note", "").strip() for m in members]
+        total = sum(len(m["records"]) for m in members)
+        return (-total, min(notes))
+
+    clusters.sort(key=sort_key)
+    for gid, members in enumerate(clusters, start=1):
+        recs = [rec for m in members for rec in m["records"]]
+        files = sorted({rec.get("file", "") for rec in recs})
+        texts = sorted({(rec.get("note") or "").strip() for rec in recs if (rec.get("note") or "").strip()})
+        for rec in recs:
+            rec["similarGroup"] = gid
+            rec["similarCount"] = len(recs)
+            rec["similarFiles"] = files
+            rec["similarTexts"] = texts
 
 
 def extract_file(path: Path) -> dict:

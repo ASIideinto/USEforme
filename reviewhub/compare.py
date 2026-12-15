@@ -108,6 +108,9 @@ def _annot_summary(rec: dict) -> dict:
         "text": rec.get("text", ""),
         "commentCount": rec.get("commentCount", 1),
         "commentFiles": rec.get("commentFiles", []),
+        "similarGroup": rec.get("similarGroup"),
+        "similarCount": rec.get("similarCount", 0),
+        "similarTexts": rec.get("similarTexts", []),
     }
 
 
