@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import quote
@@ -15,6 +16,7 @@ from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from reviewhub.brief import build_brief, render_brief_html
 from reviewhub.compare import build_compare
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import cluster_similar_comments, extract_file, group_duplicate_comments
@@ -248,6 +250,31 @@ def api_export_html(
         out_path,
         media_type="text/html; charset=utf-8",
         filename=out_path.name,
+    )
+
+
+@app.get("/api/brief")
+def api_brief(files: list[str] | None = Query(default=None)):
+    """Structured review brief (JSON) for the selected files."""
+    results, records = _collect(files)
+    if not records:
+        raise HTTPException(status_code=400, detail="没有可汇总的条目，请先选择包含内容的文件")
+    return build_brief(results, records)
+
+
+@app.get("/api/brief_html")
+def api_brief_html(files: list[str] | None = Query(default=None)):
+    """Self-contained single-page review brief (HTML download)."""
+    results, records = _collect(files)
+    if not records:
+        raise HTTPException(status_code=400, detail="没有可汇总的条目，请先选择包含内容的文件")
+    brief = build_brief(results, records)
+    html = render_brief_html(brief)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=html,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote('审阅简报_' + stamp + '.html')}"},
     )
 
 

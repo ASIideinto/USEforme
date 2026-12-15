@@ -1072,6 +1072,25 @@ function bindEvents() {
     }
   });
 
+  const btnBrief = $('#btnBrief');
+  if (btnBrief) btnBrief.addEventListener('click', async () => {
+    if (window.__INLINE__) { toast('离线快照不含简报，请使用本地工作台服务导出'); return; }
+    const names = selectedNames();
+    if (!names.length) { toast('请先勾选要导出的文件'); return; }
+    if (!state.records.length) { toast('当前没有可导出的条目'); return; }
+    if (btnBrief.disabled) return;
+    btnBrief.disabled = true;
+    toast('正在生成审阅简报，请稍候…');
+    try {
+      const name = await downloadFromUrl('/api/brief_html?' + qsFiles(names), '审阅简报.html');
+      toast('已导出：' + name);
+    } catch (e) {
+      toast('导出失败：' + e.message + '，请重试');
+    } finally {
+      btnBrief.disabled = false;
+    }
+  });
+
   document.querySelectorAll('.filters .chip').forEach((chip) => {
     chip.addEventListener('click', () => {
       document.querySelectorAll('.filters .chip').forEach(c => c.classList.remove('active'));
