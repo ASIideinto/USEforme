@@ -67,6 +67,7 @@ def build_inline_data(
     base_url: str = "",
     local_paths: dict[str, str] | None = None,
     xlsx_path: Path | None = None,
+    compare: dict | None = None,
 ) -> dict:
     """Assemble everything the frontend would normally fetch from the API."""
     local_paths = local_paths or {}
@@ -113,6 +114,8 @@ def build_inline_data(
                 "name": xp.name,
                 "data": f"data:{XLSX_MIME};base64," + base64.b64encode(xp.read_bytes()).decode("ascii"),
             }
+    if compare is not None:
+        data["compare"] = compare
     return data
 
 
@@ -152,6 +155,7 @@ def save_static_workbench(
     base_url: str = "",
     local_paths: dict[str, str] | None = None,
     xlsx_path: Path | None = None,
+    compare: dict | None = None,
 ) -> Path:
     """Write ``审阅工作台_YYYYMMDD_HHMMSS.html`` and return its path."""
     out_dir = Path(out_dir)
@@ -163,6 +167,7 @@ def save_static_workbench(
         base_url=base_url,
         local_paths=local_paths,
         xlsx_path=xlsx_path,
+        compare=compare,
     )
     html = render_html(data)
     with _save_lock:

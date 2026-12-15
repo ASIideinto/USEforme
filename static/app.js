@@ -11,6 +11,8 @@ const state = {
   previews: new Map(),
   zoom: 1,
   autoScale: 1,
+  compare: null,
+  compareFilter: 'all',
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -30,6 +32,10 @@ function inlineApi(path) {
     const name = params.get('file') || '';
     const pv = (data.previews || {})[name];
     return pv ? Promise.resolve(pv) : Promise.reject(new Error('离线快照中未包含该文件的预览数据'));
+  }
+  if (p === '/api/compare') {
+    if (data.compare) return Promise.resolve(data.compare);
+    return Promise.reject(new Error('该离线快照未包含文档对比数据（导出时需勾选至少两份 Word 文档）'));
   }
   return Promise.reject(new Error('离线快照不支持该操作，请使用本地工作台服务'));
 }
@@ -699,6 +705,247 @@ async function selectRecord(rec) {
   markShapeSelected(rec, true);
 }
 
+/* ---------- compare ---------- */
+const COMPARE_FILTERS = {
+  all: () => true,
+  annotated: (row) => (row.annotationCount || 0) > 0,
+  shared: (row) => !!row.shared,
+  changed: (row) => !!row.changed,
+};
+
+function docxSelectedNames() {
+  return selectedNames().filter((n) => {
+    const f = state.files.find((x) => x.name === n);
+    return !f || f.ext === '.docx';
+  });
+}
+
+async function openCompare() {
+  const names = docxSelectedNames();
+  if (names.length < 2) { toast('请至少勾选两份 Word（.docx）文档后再对比'); return; }
+  try {
+    const data = await api('/api/compare?' + qsFiles(names));
+    state.compare = data;
+    state.compareFilter = 'all';
+    document.querySelectorAll('#compareFilters .chip').forEach(c => c.classList.toggle('active', c.dataset.cfilter === 'all'));
+    renderCompare();
+    const modal = $('#compareModal');
+    if (modal) modal.hidden = false;
+  } catch (e) {
+    toast('加载对比失败：' + e.message);
+  }
+}
+
+function closeCompare() {
+  const modal = $('#compareModal');
+  if (modal) modal.hidden = true;
+}
+
+function renderCompare() {
+  const data = state.compare;
+  if (!data) return;
+  const st = data.stats || {};
+  const subtitle = $('#compareSubtitle');
+  if (subtitle) subtitle.textContent = `· ${data.files.length} 份文档 · ${data.rows.length} 个有效段落`;
+  const statsBox = $('#compareStats');
+  if (statsBox) {
+    statsBox.innerHTML = '';
+    [['共同关注', st.sharedRows || 0], ['有标注段落', st.annotatedRows || 0], ['文本不同', st.changedRows || 0]].forEach(([label, val]) => {
+      const span = document.createElement('span');
+      span.appendChild(document.createTextNode(label + ' '));
+      const b = document.createElement('b');
+      b.textContent = String(val);
+      span.appendChild(b);
+      statsBox.appendChild(span);
+    });
+  }
+  renderCompareRows();
+}
+
+function renderCompareRows() {
+  const data = state.compare;
+  const body = $('#compareBody');
+  if (!data || !body) return;
+  body.innerHTML = '';
+  const rows = (data.rows || []).filter(COMPARE_FILTERS[state.compareFilter] || COMPARE_FILTERS.all);
+  if (!rows.length) {
+    const div = document.createElement('div');
+    div.className = 'empty';
+    div.textContent = '当前筛选下没有段落';
+    body.appendChild(div);
+    return;
+  }
+  const table = document.createElement('table');
+  table.className = 'compare-table';
+  table.style.minWidth = (58 + data.files.length * 320) + 'px';
+
+  const thead = document.createElement('thead');
+  const htr = document.createElement('tr');
+  const thIdx = document.createElement('th');
+  thIdx.className = 'cmp-idx';
+  thIdx.textContent = '#';
+  htr.appendChild(thIdx);
+  data.files.forEach((f) => {
+    const th = document.createElement('th');
+    th.className = 'cmp-th';
+    const name = document.createElement('div');
+    name.className = 'cmp-th-name';
+    name.textContent = f.name;
+    name.title = f.name;
+    const meta = document.createElement('div');
+    meta.className = 'cmp-th-meta';
+    const parts = [`批注 ${f.commentCount || 0}`, `标红 ${f.markedCount || 0}`];
+    if (f.revisionCount) parts.push(`修订 ${f.revisionCount}`);
+    if (f.authors && f.authors.length) parts.push('审阅人：' + f.authors.join('、'));
+    meta.textContent = parts.join(' · ');
+    th.appendChild(name);
+    th.appendChild(meta);
+    htr.appendChild(th);
+  });
+  thead.appendChild(htr);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  rows.forEach((row) => {
+    const tr = document.createElement('tr');
+    if (row.shared) tr.classList.add('cmp-row-shared');
+    if (row.changed) tr.classList.add('cmp-row-changed');
+
+    const tdIdx = document.createElement('td');
+    tdIdx.className = 'cmp-idx';
+    const num = document.createElement('div');
+    num.textContent = String(row.n);
+    tdIdx.appendChild(num);
+    if (row.shared) {
+      const b = document.createElement('span');
+      b.className = 'badge badge-shared';
+      b.textContent = '多人关注';
+      tdIdx.appendChild(b);
+    }
+    if (row.changed) {
+      const b = document.createElement('span');
+      b.className = 'badge badge-changed';
+      b.textContent = '文本不同';
+      tdIdx.appendChild(b);
+    }
+    tr.appendChild(tdIdx);
+
+    data.files.forEach((f, ci) => {
+      const cell = (row.cells || [])[ci] || { missing: true };
+      const td = document.createElement('td');
+      td.className = 'cmp-cell';
+      if (cell.missing) {
+        td.classList.add('missing');
+        const m = document.createElement('span');
+        m.className = 'cmp-missing';
+        m.textContent = '（无对应段落）';
+        td.appendChild(m);
+      } else {
+        const textBox = document.createElement('div');
+        textBox.className = 'cmp-text';
+        let hasVisible = false;
+        (cell.runs || []).forEach((run) => {
+          if (!run.text) return;
+          hasVisible = true;
+          const span = document.createElement('span');
+          span.textContent = run.text;
+          const red = isRed(run.color);
+          if (run.color) {
+            const c = normalizeHex(run.color);
+            if (c) span.style.color = c;
+          }
+          if (red) span.classList.add('red-run');
+          if (run.bold) span.style.fontWeight = '700';
+          if (run.italic) span.style.fontStyle = 'italic';
+          if (run.underline) span.style.textDecoration = 'underline';
+          if (run.revType === 'insert') span.classList.add('rev-ins');
+          else if (run.revType === 'delete') span.classList.add('rev-del');
+          textBox.appendChild(span);
+        });
+        if (!hasVisible) {
+          if (cell.text && cell.text.trim()) {
+            textBox.textContent = cell.text;
+          } else {
+            const empty = document.createElement('span');
+            empty.className = 'cmp-empty-text';
+            empty.textContent = '（空段落）';
+            textBox.appendChild(empty);
+          }
+        }
+        td.appendChild(textBox);
+
+        if ((cell.annotations || []).length) {
+          const box = document.createElement('div');
+          box.className = 'cmp-annos';
+          cell.annotations.forEach((ann) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            const kind = ann.type === 'comment' ? 'comment' : ann.type === 'red' ? 'red' : 'revision';
+            btn.className = 'cmp-anno cmp-anno-' + kind;
+            const label = document.createElement('span');
+            label.className = 'cmp-anno-label';
+            let labelText = '批注';
+            if (ann.type === 'red') labelText = '标红';
+            else if (ann.type === 'revision') labelText = (ann.revisionType === 'delete' ? '修订-删除' : '修订-插入');
+            if (ann.author) labelText += ' · ' + ann.author;
+            label.textContent = labelText;
+            btn.appendChild(label);
+            const val = document.createElement('span');
+            if (ann.type === 'comment') val.textContent = ann.note || '（空批注）';
+            else if (ann.type === 'red') val.textContent = ann.markedText || ann.text || '';
+            else val.textContent = ann.revisionText || '';
+            btn.appendChild(val);
+            if (ann.type === 'comment' && ann.commentCount > 1) {
+              const dup = document.createElement('span');
+              dup.className = 'cmp-anno-dup';
+              dup.textContent = `重复×${ann.commentCount}`;
+              btn.appendChild(dup);
+            }
+            const tip = ann.type === 'comment'
+              ? `批注原文：${ann.anchorText || ann.text || ''}\n${ann.note || ''}`
+              : ann.type === 'red'
+                ? `标红：${ann.markedText || ''}\n上下文：${ann.text || ''}`
+                : `${ann.revisionType === 'delete' ? '删除' : '插入'}：${ann.revisionText || ''}\n修订后原文：${ann.text || ''}`;
+            btn.title = tip + '\n点击在预览中定位';
+            btn.addEventListener('click', (ev) => { ev.stopPropagation(); jumpToAnnotation(ann); });
+            box.appendChild(btn);
+          });
+          td.appendChild(box);
+        }
+        td.title = '点击在预览中打开该文件';
+        td.addEventListener('click', () => jumpToFile(f.name));
+      }
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  body.appendChild(table);
+}
+
+async function jumpToFile(name) {
+  if (!state.selected.has(name)) state.selected.add(name);
+  closeCompare();
+  state.active = name;
+  await refreshAll();
+}
+
+async function jumpToAnnotation(ann) {
+  const name = ann.file;
+  if (!state.selected.has(name)) state.selected.add(name);
+  const findRec = () => state.records.find((r) => r.key === ann.key)
+    || state.records.find((r) => r.file === name && r.locator === ann.locator);
+  let rec = findRec();
+  closeCompare();
+  if (!rec) {
+    state.active = name;
+    await refreshAll();
+    rec = findRec();
+  }
+  if (rec) await selectRecord(rec);
+  else toast('未在明细中找到该条目：' + (ann.locator || ''));
+}
+
 /* ---------- events ---------- */
 function bindEvents() {
   $('#btnUpload').addEventListener('click', () => $('#fileInput').click());
@@ -781,6 +1028,27 @@ function bindEvents() {
     renderRecords();
   });
 
+  const btnCompare = $('#btnCompare');
+  if (btnCompare) btnCompare.addEventListener('click', openCompare);
+  const btnCompareClose = $('#btnCompareClose');
+  if (btnCompareClose) btnCompareClose.addEventListener('click', closeCompare);
+  const compareModal = $('#compareModal');
+  if (compareModal) {
+    compareModal.addEventListener('click', (ev) => { if (ev.target === compareModal) closeCompare(); });
+  }
+  document.querySelectorAll('#compareFilters .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#compareFilters .chip').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      state.compareFilter = chip.dataset.cfilter;
+      renderCompareRows();
+    });
+  });
+  document.addEventListener('keydown', (ev) => {
+    const modal = $('#compareModal');
+    if (ev.key === 'Escape' && modal && !modal.hidden) closeCompare();
+  });
+
   $('#zoomIn').addEventListener('click', () => { state.zoom = Math.min(2.4, state.zoom * 1.15); if (state.active) renderPreview(state.active); });
   $('#zoomOut').addEventListener('click', () => { state.zoom = Math.max(0.35, state.zoom / 1.15); if (state.active) renderPreview(state.active); });
   $('#zoomFit').addEventListener('click', () => { state.zoom = 1; if (state.active) renderPreview(state.active); });
@@ -829,6 +1097,9 @@ async function boot() {
       // 可能是未抽取的条目（如连接线），仍然尝试高亮形状
       markShapeSelected({ page: Number(params.get('page') || 1), file: viewFile, locator: viewShape }, true);
     }
+  }
+  if (params.get('compare') === '1' || params.get('compare') === 'true') {
+    await openCompare();
   }
 }
 

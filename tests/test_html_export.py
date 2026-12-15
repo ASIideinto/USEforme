@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from _fixtures import TempDirCase, make_docx, make_docx_revisions, make_eddx, make_pdf
+from reviewhub.compare import build_compare
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import extract_file, group_duplicate_comments
 from reviewhub.html_export import build_inline_data, render_html, save_static_workbench
@@ -99,6 +100,21 @@ class HtmlExportTest(TempDirCase):
         self.assertNotIn("</script><script>alert(1)", html)
         self.assertIn("<\\/script>", html)
         self.assertEqual(html.count("window.__INLINE__ = "), 1)
+
+    def test_compare_payload_is_embedded_and_ui_included(self):
+        results, records, files, local_paths = self._build_all()
+        compare = build_compare(results, records)
+        data = build_inline_data(results, records, files, local_paths=local_paths, compare=compare)
+        self.assertEqual(len(data["compare"]["files"]), 2)
+        self.assertGreater(len(data["compare"]["rows"]), 0)
+        out = save_static_workbench(
+            results, records, files, self.tmp / "out",
+            local_paths=local_paths, compare=compare,
+        )
+        html = out.read_text(encoding="utf-8")
+        self.assertIn("btnCompare", html)
+        self.assertIn("compareModal", html)
+        self.assertIn('"sharedRows"', html)
 
     def test_output_filename_is_unique(self):
         results, records, files, local_paths = self._build_all()

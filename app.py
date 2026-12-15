@@ -15,6 +15,7 @@ from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from reviewhub.compare import build_compare
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import extract_file, group_duplicate_comments
 from reviewhub.html_export import save_static_workbench, summarize_result
@@ -192,6 +193,15 @@ def api_export(request: Request, files: list[str] | None = Query(default=None)):
     )
 
 
+@app.get("/api/compare")
+def api_compare(files: list[str] | None = Query(default=None)):
+    results, records = _collect(files)
+    try:
+        return build_compare(results, records)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/export_html")
 def api_export_html(request: Request, files: list[str] | None = Query(default=None)):
     """Export a self-contained offline workbench HTML snapshot."""
@@ -208,6 +218,10 @@ def api_export_html(request: Request, files: list[str] | None = Query(default=No
     xlsx_path = save_workbook(records, base_url, local_paths, OUTPUT_DIR)
     wanted = set(names)
     file_items = [f for f in _list_files() if f["name"] in wanted]
+    try:
+        compare = build_compare(results, records)
+    except ValueError:
+        compare = None
     out_path = save_static_workbench(
         results,
         records,
@@ -216,6 +230,7 @@ def api_export_html(request: Request, files: list[str] | None = Query(default=No
         base_url=base_url,
         local_paths=local_paths,
         xlsx_path=xlsx_path,
+        compare=compare,
     )
     return FileResponse(
         out_path,

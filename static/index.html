@@ -16,6 +16,7 @@
       </div>
     </div>
     <div class="actions">
+      <button id="btnCompare" class="btn ghost">对比审阅</button>
       <button id="btnUpload" class="btn ghost">＋ 上传文件</button>
       <input type="file" id="fileInput" multiple accept=".eddx,.docx,.pdf" hidden>
       <button id="btnExportHtml" class="btn ghost">导出离线 HTML</button>
@@ -58,6 +59,27 @@
       <div id="recordList" class="record-list"></div>
     </aside>
   </main>
+
+  <div id="compareModal" class="modal-mask" hidden>
+    <div class="modal compare-modal" role="dialog" aria-modal="true" aria-label="审阅对比">
+      <div class="compare-head">
+        <div class="compare-heading">
+          <div class="compare-title">审阅对比 <span id="compareSubtitle" class="muted"></span></div>
+          <div id="compareStats" class="compare-stats"></div>
+        </div>
+        <div class="compare-actions">
+          <div class="compare-filters" id="compareFilters">
+            <button class="chip active" data-cfilter="all">全部段落</button>
+            <button class="chip" data-cfilter="annotated">有标注</button>
+            <button class="chip" data-cfilter="shared">多人关注</button>
+            <button class="chip" data-cfilter="changed">文本不同</button>
+          </div>
+          <button id="btnCompareClose" class="mini-btn">关闭</button>
+        </div>
+      </div>
+      <div id="compareBody" class="compare-body"></div>
+    </div>
+  </div>
 
   <div id="toast" class="toast"></div>
   <script src="/static/app.js"></script>

@@ -23,6 +23,12 @@
 - 左侧文件列表、中间预览（eddx 自绘页面 / docx 文档版式渲染 / pdf 按页图片 + 批注/标红浮层，支持缩放）、右侧抽取明细
 - 筛选：全部 / 含标红 / 批注 / 修订 / 备注信息 + 关键词搜索（文本、批注、修订、批注人、ID）
 - 点击明细卡片或预览中的形状/批注锚点/修订文本/标红文本/PDF 浮层 → 双向定位并高亮（修订插入为蓝色下划线、删除为红色删除线）
+- **对比审阅**（选中至少两份 `.docx` 后点击右上角「对比审阅」，或直接打开 `/?compare=1`）：
+  - 按段落内容对齐多份 Word 文档（`difflib` 序列匹配 + 相似度动态规划配对），并排列出每份文档的段落文本
+  - 每段下方列出该文档中的批注 / 标红 / 修订标记，点击标记关闭对比并跳回工作台预览定位原文
+  - 「多人关注」= 同一段落至少两份文档都有标注（适合快速找出多位审阅人共同关心的问题）；「文本不同」= 对齐段落之间存在正文差异
+  - 可按 全部段落 / 有标注 / 多人关注 / 文本不同 筛选；离线 HTML 快照同样内嵌对比数据
+  - 当前对比仅针对 `.docx`；其他格式不参与
 - **导出 Excel**：
   - `明细` 表（21 列）：序号、文件名、页、定位ID、类型、分类、原文全文、标红片段、标红颜色、批注内容、批注/修订人、批注/修订时间、锚定原文、修订内容、重复批注、X/Y/宽/高、跳转链接、本地文件路径
   - `统计` 表：按文件 × 分类的数量汇总、含标红统计、**批注重复汇总**（重复组 / 批注内容 / 出现次数 / 批注人 / 涉及文件）、**Word 修订汇总**（按修订人统计插入/删除条数）
@@ -49,6 +55,7 @@ Windows 下可直接双击 `start.bat`：自动检查 Python 与依赖（缺失�
 
 - 把待处理的文件放进 `samples/real/`，或直接在页面右上角「上传文件」
 - 勾选多个文件 → 右侧汇总明细 → 「导出 Excel」或「导出离线 HTML」
+- 勾选至少两份 Word 文档 → 右上角「对比审阅」（或 URL 加 `?compare=1` 自动打开对比）
 - 导出由前端 `fetch` 拉取完整文件后再以 blob 下载（空响应或网络中断自动重试一次）；服务端每次导出生成唯一文件名（同一秒内重复导出追加 `_2`、`_3`… 后缀），并发导出不会互相覆盖
 - Excel 里的跳转链接需要工作台处于运行状态；离线 HTML 快照内的定位不依赖服务
 
@@ -63,7 +70,8 @@ python -m unittest discover -s tests -v
 - `tests/test_extractors.py`：用内存构造的最小 eddx / docx / pdf 样本验证抽取器、图例回退、批注与标红字段、Word 修订（w:ins / w:del）、PDF 页面渲染
 - `tests/test_duplicate_comments.py`：批注重复分组（仅批注参与、忽略空白与大小写、跨文件、非批注不参与）
 - `tests/test_excel_export.py`：明细表头与行数、修订内容列、跳转超链接、本地路径链接、重复批注列、统计表重复汇总与修订汇总
-- `tests/test_html_export.py`：离线快照内联数据完整性（记录 / 预览 / PDF 页面图 / 内嵌 Excel）、无外部静态引用、payload 不逃逸 `script` 标签、输出文件名唯一
+- `tests/test_html_export.py`：离线快照内联数据完整性（记录 / 预览 / PDF 页面图 / 内嵌 Excel / 内嵌对比）、无外部静态引用、payload 不逃逸 `script` 标签、输出文件名唯一
+- `tests/test_compare.py`：段落对齐（相同 / 替换 / 插入 / 仅单侧有段落）、相似度配对、批注/标红/修订挂载、多人关注与文本差异统计、需至少两份 docx
 - `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
 ## 目录结构
@@ -76,12 +84,13 @@ reviewhub/
   docx_extract.py           .docx 批注 / 修订 / 标红 / 预览块解析器
   pdf_extract.py            .pdf 批注 / 标红 / 页面渲染解析器
   excel_export.py           Excel 导出（明细 + 统计、超链接、批注重复汇总）
-  html_export.py            离线单文件 HTML 工作台快照（内联记录 / 预览 / PDF 页面图 / Excel）
+  html_export.py            离线单文件 HTML 工作台快照（内联记录 / 预览 / PDF 页面图 / Excel / 对比）
+  compare.py                多人审阅对比（docx 段落对齐 + 逐段标注挂载）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
 tests/
   _fixtures.py              合成最小样本与通用测试工具
-  test_*.py                 抽取器 / 批注重复分组 / Excel 导出 / 离线 HTML / 真实样本回归
+  test_*.py                 抽取器 / 批注重复分组 / Excel 导出 / 离线 HTML / 文档对比 / 真实样本回归
 samples/                   本地样本目录（已 gitignore）
 uploads/                   页面「上传文件」保存目录（已 gitignore）
 output/                    导出的 Excel（已 gitignore）
