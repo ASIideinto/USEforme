@@ -194,6 +194,47 @@ def make_docx(path: Path) -> Path:
     return path
 
 
+def make_docx_revisions(path: Path) -> Path:
+    """docx with tracked insertions/deletions (w:ins / w:del), including deleted red text."""
+    document = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="{W_NS}">
+  <w:body>
+    <w:p><w:r><w:t>开头</w:t></w:r></w:p>
+    <w:p>
+      <w:r><w:t>正文</w:t></w:r>
+      <w:ins w:id="101" w:author="张老师" w:date="2026-12-16T09:15:00Z">
+        <w:r><w:t>（新增）</w:t></w:r>
+      </w:ins>
+    </w:p>
+    <w:p>
+      <w:del w:id="102" w:author="李工" w:date="2026-12-16T10:02:00Z">
+        <w:r><w:delText>旧内容</w:delText></w:r>
+      </w:del>
+      <w:ins w:id="103" w:author="李工" w:date="2026-12-16T10:02:00Z">
+        <w:r><w:t>新内容</w:t></w:r>
+      </w:ins>
+    </w:p>
+    <w:p>
+      <w:del w:id="104" w:author="李工" w:date="2026-12-16T10:02:00Z">
+        <w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:delText>旧红字</w:delText></w:r>
+      </w:del>
+      <w:r><w:t>保留</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:ins w:id="105" w:author="张老师" w:date="2026-12-16T09:15:00Z">
+        <w:r><w:t>第一段</w:t></w:r>
+        <w:r><w:t>第二段</w:t></w:r>
+      </w:ins>
+    </w:p>
+  </w:body>
+</w:document>
+"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", document.encode("utf-8"))
+    return path
+
+
 # --------------------------------------------------------------------------- #
 # .pdf
 # --------------------------------------------------------------------------- #
@@ -242,6 +283,8 @@ def make_record(**overrides) -> dict:
         "author": "",
         "commentDate": "",
         "anchorText": "",
+        "revisionText": "",
+        "revisionType": "",
         "commentGroup": None,
         "commentCount": 1,
     }

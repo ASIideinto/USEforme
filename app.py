@@ -148,6 +148,7 @@ def api_extract(files: list[str] | None = Query(default=None)):
             "recordCount": len(res.get("records", [])),
             "markedCount": sum(1 for r in res.get("records", []) if r.get("marked")),
             "commentCount": sum(1 for r in res.get("records", []) if r.get("locatorType") == "comment"),
+            "revisionCount": sum(1 for r in res.get("records", []) if r.get("locatorType") == "revision"),
         })
     return {"files": file_summaries, "records": records}
 

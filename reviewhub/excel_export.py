@@ -15,6 +15,8 @@ BODY_FONT = Font(name="Microsoft YaHei", size=10)
 BOLD_FONT = Font(name="Microsoft YaHei", size=10, bold=True)
 LINK_FONT = Font(name="Microsoft YaHei", size=10, color="0563C1", underline="single")
 RED_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="C00000")
+INS_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="1D4ED8")
+REV_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="C00000")
 AMBER_FONT = Font(name="Microsoft YaHei", size=10, color="B45309")
 THIN = Side(style="thin", color="D0D7DE")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
@@ -32,9 +34,10 @@ HEADERS = [
     ("标红片段", 22),
     ("标红颜色", 12),
     ("批注内容", 26),
-    ("批注人", 14),
-    ("批注时间", 16),
+    ("批注/修订人", 14),
+    ("批注/修订时间", 16),
     ("锚定原文", 24),
+    ("修订内容", 26),
     ("重复批注", 12),
     ("X", 9),
     ("Y", 9),
@@ -44,11 +47,12 @@ HEADERS = [
     ("本地文件路径", 46),
 ]
 
-CENTER_COLS = {1, 2, 3, 4, 5, 15, 16, 17, 18}
+CENTER_COLS = {1, 2, 3, 4, 5, 16, 17, 18, 19}
 RED_COL = 8
-DUP_COL = 14
-LINK_COL = 19
-PATH_COL = 20
+REV_COL = 14
+DUP_COL = 15
+LINK_COL = 20
+PATH_COL = 21
 
 
 def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, str] | None = None) -> Workbook:
@@ -93,6 +97,7 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
             r.get("author", ""),
             r.get("commentDate", ""),
             r.get("anchorText", ""),
+            r.get("revisionText", ""),
             dup,
             r.get("x", 0), r.get("y", 0), r.get("w", 0), r.get("h", 0),
             "跳转到工作台",
@@ -106,6 +111,11 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
         mark_cell = ws.cell(row=row, column=RED_COL)
         if mark_cell.value:
             mark_cell.font = RED_FONT
+        rev_cell = ws.cell(row=row, column=REV_COL)
+        if r.get("revisionType") == "delete":
+            rev_cell.font = REV_FONT
+        elif r.get("revisionType") == "insert":
+            rev_cell.font = INS_FONT
         dup_cell = ws.cell(row=row, column=DUP_COL)
         if dup:
             dup_cell.font = AMBER_FONT
@@ -198,6 +208,28 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
     else:
         st.cell(row=row + 2, column=1, value="（无重复批注）")
         last_dup = row + 2
+
+    # Tracked-change summary (Word revisions, by reviewer)
+    rev_records = [r for r in records if r.get("locatorType") == "revision"]
+    row = last_dup + 3
+    st.cell(row=row, column=1, value="Word 修订汇总（按修订人）").font = BOLD_FONT
+    for j, name in enumerate(["修订人", "插入", "删除", "合计"], start=1):
+        c = st.cell(row=row + 1, column=j, value=name)
+        c.font = HEADER_FONT
+        c.fill = HEADER_FILL
+        c.alignment = CENTER
+    if rev_records:
+        authors = sorted({(r.get("author") or "（未知）") for r in rev_records})
+        for offset, author in enumerate(authors, start=row + 2):
+            mine = [r for r in rev_records if (r.get("author") or "（未知）") == author]
+            ins_n = sum(1 for r in mine if r.get("revisionType") == "insert")
+            del_n = sum(1 for r in mine if r.get("revisionType") == "delete")
+            st.cell(row=offset, column=1, value=author).font = BODY_FONT
+            st.cell(row=offset, column=2, value=ins_n).alignment = CENTER
+            st.cell(row=offset, column=3, value=del_n).alignment = CENTER
+            st.cell(row=offset, column=4, value=ins_n + del_n).alignment = CENTER
+    else:
+        st.cell(row=row + 2, column=1, value="（无修订）")
 
     st.column_dimensions["A"].width = 30
     for j in range(2, len(categories) + 4):

@@ -1,4 +1,4 @@
-"""Word .docx extractor: comments, red (marked) text and browser-preview blocks."""
+"""Word .docx extractor: comments, tracked revisions, red (marked) text and preview blocks."""
 from __future__ import annotations
 
 import re
@@ -9,6 +9,14 @@ from pathlib import Path
 from .extractors import is_red, normalize_color
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+# tracked-change wrappers: w:ins / w:moveTo are insertions, w:del / w:moveFrom deletions
+_REVISION_KIND = {
+    "ins": "insert",
+    "moveTo": "insert",
+    "del": "delete",
+    "moveFrom": "delete",
+}
 
 
 def _q(tag: str) -> str:
@@ -93,7 +101,7 @@ def _run_text(r: ET.Element) -> str:
     parts: list[str] = []
     for ch in r:
         tag = ch.tag
-        if tag == _q("t"):
+        if tag in (_q("t"), _q("delText")):
             parts.append(ch.text or "")
         elif tag == _q("tab"):
             parts.append("\t")
@@ -121,6 +129,39 @@ def _parse_comments(z: zipfile.ZipFile) -> dict[str, dict]:
             "note": note,
         }
     return out
+
+
+def _iter_paragraph_events(el: ET.Element, rev: dict | None = None):
+    """Walk a paragraph in document order, carrying the enclosing revision context.
+
+    Yields ``(event, payload, rev)``:
+
+    * ``("run", <w:r>, rev)``     – a text run, optionally inside w:ins / w:del
+    * ``("commentStart" | "commentEnd" | "commentRef", id, None)``
+
+    Wrappers such as hyperlinks, SDTs and revision wrappers are descended into;
+    run internals are left to :func:`_run_text`.
+    """
+    for child in list(el):
+        tag = child.tag
+        local = tag.rsplit("}", 1)[-1] if "}" in tag else tag
+        if local in _REVISION_KIND:
+            info = rev or {
+                "type": _REVISION_KIND[local],
+                "author": _attr(child, "author") or "",
+                "date": _fmt_date(_attr(child, "date")),
+            }
+            yield from _iter_paragraph_events(child, info)
+        elif tag == _q("r"):
+            yield ("run", child, rev)
+        elif tag == _q("commentRangeStart"):
+            yield ("commentStart", _attr(child, "id"), None)
+        elif tag == _q("commentRangeEnd"):
+            yield ("commentEnd", _attr(child, "id"), None)
+        elif tag == _q("pPr"):
+            continue
+        else:
+            yield from _iter_paragraph_events(child, rev)
 
 
 def _iterate_paragraphs(container: ET.Element):
@@ -177,33 +218,50 @@ def load_docx(path: Path) -> dict:
             align = sinfo.get("align", "")
 
         runs: list[dict] = []
-        for el in p.iter():
-            tag = el.tag
-            if tag == _q("commentRangeStart"):
-                cid = _attr(el, "id")
+        for event, payload, rev in _iter_paragraph_events(p):
+            if event == "commentStart":
+                cid = payload
                 if cid is not None:
                     ctx["active"].add(cid)
                     ctx["anchors"].setdefault(cid, "")
-            elif tag == _q("commentRangeEnd"):
-                cid = _attr(el, "id")
+            elif event == "commentEnd":
+                cid = payload
                 if cid is not None:
                     ctx["active"].discard(cid)
-            elif tag == _q("commentReference"):
-                cid = _attr(el, "id")
+            elif event == "commentRef":
+                cid = payload
                 if cid is not None:
                     ctx["refPara"][cid] = idx
-            elif tag == _q("r"):
-                text = _run_text(el)
+            elif event == "run":
+                r = payload
+                # commentReference lives inside a (usually text-less) run
+                for cref in r.findall(_q("commentReference")):
+                    cid = _attr(cref, "id")
+                    if cid is not None:
+                        ctx["refPara"][cid] = idx
+                text = _run_text(r)
                 if not text:
                     continue
+                deleted = bool(rev and rev["type"] == "delete")
                 cids = sorted(ctx["active"])
-                for cid in cids:
-                    ctx["anchors"][cid] = ctx["anchors"].get(cid, "") + text
-                    ctx["anchorPara"].setdefault(cid, idx)
-                run = {"text": text, **_run_props(el), "commentIds": cids, "redLocator": None}
+                if not deleted:
+                    for cid in cids:
+                        ctx["anchors"][cid] = ctx["anchors"].get(cid, "") + text
+                        ctx["anchorPara"].setdefault(cid, idx)
+                run = {
+                    "text": text,
+                    **_run_props(r),
+                    "commentIds": cids,
+                    "redLocator": None,
+                    "revType": rev["type"] if rev else None,
+                    "revAuthor": rev["author"] if rev else "",
+                    "revDate": rev["date"] if rev else "",
+                    "revLocator": None,
+                }
                 runs.append(run)
 
-        para_text = "".join(r["text"] for r in runs).strip()
+        final_runs = [r for r in runs if r["revType"] != "delete"]
+        para_text = "".join(r["text"] for r in final_runs).strip()
         para_texts[idx] = para_text
 
         blocks.append({
@@ -218,14 +276,15 @@ def load_docx(path: Path) -> dict:
         })
 
         # Merge consecutive red runs into one marked span per paragraph.
+        # Deleted (tracked-change) runs are ignored for marking.
         k = 0
         i = 0
         while i < len(runs):
             r = runs[i]
-            if r["text"].strip() and is_red(r.get("color")):
+            if r["revType"] != "delete" and r["text"].strip() and is_red(r.get("color")):
                 j = i
                 group = []
-                while j < len(runs) and runs[j]["text"].strip() and is_red(runs[j].get("color")):
+                while j < len(runs) and runs[j]["revType"] != "delete" and runs[j]["text"].strip() and is_red(runs[j].get("color")):
                     group.append(runs[j])
                     j += 1
                 marked_text = "".join(x["text"] for x in group).strip()
@@ -249,11 +308,65 @@ def load_docx(path: Path) -> dict:
                         "marked": [{"text": marked_text, "color": colors[0] if colors else None}],
                         "markedText": marked_text,
                         "markedColors": colors,
-                        "runs": [[runs]],
+                        "runs": [[final_runs]],
                         "note": "",
                         "author": "",
                         "commentDate": "",
                         "anchorText": "",
+                        "revisionText": "",
+                        "revisionType": "",
+                        "commentGroup": None,
+                        "commentCount": 1,
+                    })
+                i = j
+            else:
+                i += 1
+
+        # Tracked changes: merge consecutive runs under the same revision (author/date/type).
+        rev_k = 0
+        i = 0
+        while i < len(runs):
+            r = runs[i]
+            rtype = r["revType"]
+            if rtype in ("insert", "delete") and r["text"].strip():
+                j = i
+                group = []
+                while (
+                    j < len(runs)
+                    and runs[j]["revType"] == rtype
+                    and runs[j]["revAuthor"] == r["revAuthor"]
+                    and runs[j]["revDate"] == r["revDate"]
+                    and runs[j]["text"].strip()
+                ):
+                    group.append(runs[j])
+                    j += 1
+                revision_text = "".join(x["text"] for x in group).strip()
+                if revision_text:
+                    locator = f"rev-{idx}-{rev_k}"
+                    rev_k += 1
+                    for x in group:
+                        x["revLocator"] = locator
+                    records.append({
+                        "file": path.name,
+                        "page": 1,
+                        "locator": locator,
+                        "locatorType": "revision",
+                        "shapeType": "修订",
+                        "category": "修订-插入" if rtype == "insert" else "修订-删除",
+                        "fill": None,
+                        "line": None,
+                        "x": 0, "y": 0, "w": 0, "h": 0,
+                        "text": para_text,
+                        "marked": [],
+                        "markedText": "",
+                        "markedColors": [],
+                        "runs": [[final_runs]],
+                        "note": "",
+                        "author": r["revAuthor"],
+                        "commentDate": r["revDate"],
+                        "anchorText": "",
+                        "revisionText": revision_text,
+                        "revisionType": rtype,
                         "commentGroup": None,
                         "commentCount": 1,
                     })
@@ -268,6 +381,7 @@ def load_docx(path: Path) -> dict:
         para_idx = ctx["anchorPara"].get(cid, ctx["refPara"].get(cid))
         context_text = para_texts.get(para_idx, "") if para_idx is not None else ""
         para_runs = blocks[para_idx]["runs"] if para_idx is not None and para_idx < len(blocks) else []
+        para_runs = [x for x in para_runs if x.get("revType") != "delete"]
         locator = f"comment-{cid}"
         records.append({
             "file": path.name,
@@ -288,6 +402,8 @@ def load_docx(path: Path) -> dict:
             "author": meta["author"],
             "commentDate": meta["date"],
             "anchorText": anchor,
+            "revisionText": "",
+            "revisionType": "",
             "commentGroup": None,
             "commentCount": 1,
         })

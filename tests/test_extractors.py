@@ -6,6 +6,7 @@ import unittest
 from _fixtures import (
     TempDirCase,
     make_docx,
+    make_docx_revisions,
     make_eddx,
     make_eddx_fallback,
     make_pdf,
@@ -135,6 +136,64 @@ class DocxExtractorTest(TempDirCase):
 
         for rec in res["records"]:
             self.assertEqual(rec["key"], f"{path.name}::{rec['page']}:{rec['locator']}")
+
+    def test_tracked_revisions_ins_del(self):
+        path = make_docx_revisions(self.tmp / "rev.docx")
+        res = extract_file(path)
+
+        # deleted red text is not a red record; only revisions remain
+        reds = [r for r in res["records"] if r["locatorType"] == "red"]
+        self.assertEqual(reds, [])
+
+        revs = [r for r in res["records"] if r["locatorType"] == "revision"]
+        self.assertEqual(
+            [r["locator"] for r in revs],
+            ["rev-1-0", "rev-2-0", "rev-2-1", "rev-3-0", "rev-4-0"],
+        )
+        self.assertEqual(
+            [(r["category"], r["revisionType"], r["revisionText"]) for r in revs],
+            [
+                ("修订-插入", "insert", "（新增）"),
+                ("修订-删除", "delete", "旧内容"),
+                ("修订-插入", "insert", "新内容"),
+                ("修订-删除", "delete", "旧红字"),
+                ("修订-插入", "insert", "第一段第二段"),
+            ],
+        )
+        for rec in revs:
+            self.assertEqual(rec["shapeType"], "修订")
+            self.assertEqual(rec["page"], 1)
+            self.assertEqual(rec["note"], "")
+            self.assertEqual(rec["anchorText"], "")
+            self.assertEqual(rec["markedText"], "")
+            self.assertEqual(rec["key"], f"{path.name}::{rec['page']}:{rec['locator']}")
+
+        # deleted text is excluded from the paragraph's final text / context
+        self.assertEqual(revs[0]["text"], "正文（新增）")
+        self.assertEqual(revs[1]["text"], "新内容")
+        self.assertEqual(revs[2]["text"], "新内容")
+        self.assertEqual(revs[3]["text"], "保留")
+        self.assertEqual(revs[4]["text"], "第一段第二段")
+
+        self.assertEqual(revs[0]["author"], "张老师")
+        self.assertEqual(revs[0]["commentDate"], "2026-12-16 09:15")
+        self.assertEqual(revs[1]["author"], "李工")
+        self.assertEqual(revs[1]["commentDate"], "2026-12-16 10:02")
+
+        # preview runs carry revision metadata so the front-end can style them
+        p2 = res["blocks"][2]
+        self.assertEqual(
+            [(x["text"], x["revType"], x["revAuthor"], x["revLocator"]) for x in p2["runs"]],
+            [
+                ("旧内容", "delete", "李工", "rev-2-0"),
+                ("新内容", "insert", "李工", "rev-2-1"),
+            ],
+        )
+        p4 = res["blocks"][4]
+        self.assertEqual([x["revLocator"] for x in p4["runs"]], ["rev-4-0", "rev-4-0"])
+        p3 = res["blocks"][3]
+        self.assertEqual([(x["text"], x["revType"]) for x in p3["runs"]], [("旧红字", "delete"), ("保留", None)])
+        self.assertIsNone(p3["runs"][1]["revLocator"])
 
 
 class PdfExtractorTest(TempDirCase):

@@ -36,7 +36,12 @@ class ExcelExportTest(TempDirCase):
             markedText="XXX", markedColors=["#ff0000"],
             commentGroup=9, commentCount=5,  # stale values must be ignored for shapes
         )
-        return [a, d, b, c]
+        rev = make_record(
+            file="a.docx", locator="rev-2-0", locatorType="revision", shapeType="修订",
+            category="修订-插入", text="最终文本", revisionText="新增内容",
+            revisionType="insert", author="王五", commentDate="2026-12-16 09:00",
+        )
+        return [a, d, b, c, rev]
 
     def test_workbook_layout_links_and_duplicate_summary(self):
         records = self._records()
@@ -53,15 +58,16 @@ class ExcelExportTest(TempDirCase):
         self.assertEqual(wb.sheetnames, ["明细", "统计"])
         ws = wb["明细"]
 
-        # header row 1 intact, 20 columns, one row per record
+        # header row 1 intact, 21 columns, one row per record
         self.assertEqual(
             [ws.cell(row=1, column=i).value for i in range(1, ws.max_column + 1)],
             [h for h, _ in HEADERS],
         )
-        self.assertEqual(ws.max_row, 5)
-        self.assertEqual(ws.max_column, 20)
+        self.assertEqual(ws.max_row, 6)
+        self.assertEqual(ws.max_column, 21)
         self.assertEqual(ws["A1"].value, "序号")
-        self.assertEqual(ws.auto_filter.ref, "A1:T5")
+        self.assertEqual(ws["N1"].value, "修订内容")
+        self.assertEqual(ws.auto_filter.ref, "A1:U6")
 
         base = "http://127.0.0.1:8000"
         # row 2: comment with duplicate group
@@ -69,40 +75,52 @@ class ExcelExportTest(TempDirCase):
             ("A", 1), ("B", "专业指导书.docx"), ("C", 1), ("D", "comment-0"),
             ("E", "批注"), ("F", "批注"), ("G", "做考核要求"),
             ("J", "完成太少"), ("K", "张三"), ("L", "2026-12-15 10:00"),
-            ("M", "做考核要求"), ("N", "组1 ×2"), ("S", "跳转到工作台"),
-            ("T", str(local)),
+            ("M", "做考核要求"), ("O", "组1 ×2"), ("T", "跳转到工作台"),
+            ("U", str(local)),
         ]
         for col, value in expected:
             self.assertEqual(ws[f"{col}2"].value, value, col)
         self.assertIn(ws["H2"].value, (None, ""))
         self.assertIn(ws["I2"].value, (None, ""))
+        self.assertIn(ws["N2"].value, (None, ""))
         self.assertEqual(
-            ws["S2"].hyperlink.target,
+            ws["T2"].hyperlink.target,
             f"{base}/view?file={quote(records[0]['file'], safe='')}&page=1&shape=comment-0",
         )
-        self.assertEqual(ws["T2"].hyperlink.target, Path(local).resolve().as_uri())
+        self.assertEqual(ws["U2"].hyperlink.target, Path(local).resolve().as_uri())
 
         # row 3: second comment in the same duplicate group
         self.assertEqual(ws["B3"].value, "b.pdf")
         self.assertEqual(ws["D3"].value, "annot-9")
-        self.assertEqual(ws["N3"].value, "组1 ×2")
-        self.assertTrue(ws["S3"].hyperlink.target.endswith("&page=2&shape=annot-9"))
+        self.assertEqual(ws["O3"].value, "组1 ×2")
+        self.assertTrue(ws["T3"].hyperlink.target.endswith("&page=2&shape=annot-9"))
 
         # row 4: red text
         self.assertEqual(ws["D4"].value, "red-1-0")
         self.assertEqual(ws["F4"].value, "标红")
         self.assertEqual(ws["H4"].value, "注意")
         self.assertEqual(ws["I4"].value, "#ff0000")
-        self.assertIn(ws["N4"].value, (None, ""))
+        self.assertIn(ws["O4"].value, (None, ""))
         self.assertIn(ws["J4"].value, (None, ""))
         self.assertTrue(ws["H4"].font.bold)
         self.assertIn("C00000", ws["H4"].font.color.rgb)
-        self.assertTrue(ws["S4"].hyperlink.target.endswith("&page=2&shape=red-1-0"))
+        self.assertTrue(ws["T4"].hyperlink.target.endswith("&page=2&shape=red-1-0"))
 
         # row 5: shape record never shows a duplicate badge
         self.assertEqual(ws["B5"].value, "c.eddx")
         self.assertEqual(ws["D5"].value, "126")
+        self.assertIn(ws["O5"].value, (None, ""))
         self.assertIn(ws["N5"].value, (None, ""))
+
+        # row 6: Word revision (insert) - content in 修订内容, author/date shared columns
+        self.assertEqual(ws["E6"].value, "修订")
+        self.assertEqual(ws["F6"].value, "修订-插入")
+        self.assertEqual(ws["K6"].value, "王五")
+        self.assertEqual(ws["L6"].value, "2026-12-16 09:00")
+        self.assertEqual(ws["N6"].value, "新增内容")
+        self.assertIn("1D4ED8", ws["N6"].font.color.rgb)
+        self.assertIn(ws["O6"].value, (None, ""))
+        self.assertTrue(ws["T6"].hyperlink.target.endswith("&page=1&shape=rev-2-0"))
 
         # ---- statistics sheet ----
         st = wb["统计"]
@@ -118,6 +136,12 @@ class ExcelExportTest(TempDirCase):
         dup_row = rows[title_idx + 2][:5]
         self.assertEqual(dup_row[:4], ["组1", "完成太少", 2, "张三"])
         self.assertEqual(set(dup_row[4].split("、")), {"专业指导书.docx", "b.pdf"})
+
+        rev_idx = next(
+            i for i, row in enumerate(rows) if "Word 修订汇总（按修订人）" in row
+        )
+        self.assertEqual(rows[rev_idx + 1][:4], ["修订人", "插入", "删除", "合计"])
+        self.assertEqual(rows[rev_idx + 2][:4], ["王五", 1, 0, 1])
 
     def test_empty_records_workbook(self):
         wb = build_workbook([], "http://127.0.0.1:8000")

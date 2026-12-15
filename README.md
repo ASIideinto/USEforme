@@ -2,7 +2,7 @@
 
 从多份被不同人审阅过的文件中，把**标红文字**、**审阅批注/备注**抽取出来，汇总成一个 Excel，并支持从 Excel 点击跳转回工作台预览中对应的原文位置。
 
-当前版本支持 **EdrawMax `.eddx`**（按图例分类 + 标红文字 + 备注信息）、**Word `.docx`**（批注 + 标红文字）和 **PDF `.pdf`**（批注/高亮 + 红色文字）。
+当前版本支持 **EdrawMax `.eddx`**（按图例分类 + 标红文字 + 备注信息）、**Word `.docx`**（批注 + 修订模式 + 标红文字）和 **PDF `.pdf`**（批注/高亮 + 红色文字）。
 
 ## 功能
 
@@ -13,18 +13,19 @@
   （识别不到时回退内置默认色表）
 - `.docx`：解析 `word/document.xml` 与 `word/comments.xml`
   - **批注**：批注内容、批注人、批注时间、锚定原文（commentRangeStart/End 范围内的文字）及所在段落
+  - **修订模式**（tracked changes）：抽取 `w:ins` / `w:moveTo`（修订-插入）与 `w:del` / `w:moveFrom`（修订-删除），记录修订人、时间、修订内容及修订后段落全文；被删除的文字不计入正文、标红和批注锚点
   - **标红文字**：红色系字体颜色（如 `#ff0000`），同一段落内相邻红字合并为一条
-  - **批注重复文案汇总**：跨文件/同文件内相同批注文案（忽略空白）归为同一重复组；图形/文档正文不做重复筛查
+  - **批注重复文案汇总**：跨文件/同文件内相同批注文案（忽略空白）归为同一重复组；图形/文档正文/修订不做重复筛查
 - `.pdf`：PyMuPDF 解析，逐页提取
   - **批注**：高亮 / 下划线 / 波浪线 / 删除线 / 便签 / 自由文本 / 形状等注解的内容、批注人、批注时间、锚定原文与所在行上下文、高亮/批注矩形
   - **标红文字**：红色字体颜色（如 `#ff0000`），同一行相邻红字合并为一条，保留所在行上下文
   - 与 Word 批注一起参与**批注重复文案汇总**（同文案跨格式也会归组）
 - 左侧文件列表、中间预览（eddx 自绘页面 / docx 文档版式渲染 / pdf 按页图片 + 批注/标红浮层，支持缩放）、右侧抽取明细
-- 筛选：全部 / 含标红 / 批注 / 备注信息 + 关键词搜索（文本、批注、批注人、ID）
-- 点击明细卡片或预览中的形状/批注锚点/标红文本/PDF 浮层 → 双向定位并高亮
+- 筛选：全部 / 含标红 / 批注 / 修订 / 备注信息 + 关键词搜索（文本、批注、修订、批注人、ID）
+- 点击明细卡片或预览中的形状/批注锚点/修订文本/标红文本/PDF 浮层 → 双向定位并高亮（修订插入为蓝色下划线、删除为红色删除线）
 - **导出 Excel**：
-  - `明细` 表：序号、文件名、页、定位ID、类型、分类、原文全文、标红片段、标红颜色、批注内容、批注人、批注时间、锚定原文、重复批注、X/Y/宽/高、跳转链接、本地文件路径
-  - `统计` 表：按文件 × 分类的数量汇总、含标红统计、**批注重复汇总**（重复组 / 批注内容 / 出现次数 / 批注人 / 涉及文件）
+  - `明细` 表（21 列）：序号、文件名、页、定位ID、类型、分类、原文全文、标红片段、标红颜色、批注内容、批注/修订人、批注/修订时间、锚定原文、修订内容、重复批注、X/Y/宽/高、跳转链接、本地文件路径
+  - `统计` 表：按文件 × 分类的数量汇总、含标红统计、**批注重复汇总**（重复组 / 批注内容 / 出现次数 / 批注人 / 涉及文件）、**Word 修订汇总**（按修订人统计插入/删除条数）
   - 「跳转链接」为工作台 URL（`/view?file=...&page=...&shape=...`，shape 即定位ID），在 Excel 中点击即可打开浏览器定位并高亮；「本地文件路径」为本地文件超链接备用
 - 统一记录模型与 `extract_file()` 分发器覆盖 `.eddx` / `.docx` / `.pdf` 三种格式
 
@@ -50,10 +51,10 @@ python app.py --port 8080    # 自定义端口
 python -m unittest discover -s tests -v
 ```
 
-- `tests/test_extractors.py`：用内存构造的最小 eddx / docx / pdf 样本验证抽取器、图例回退、批注与标红字段、PDF 页面渲染
+- `tests/test_extractors.py`：用内存构造的最小 eddx / docx / pdf 样本验证抽取器、图例回退、批注与标红字段、Word 修订（w:ins / w:del）、PDF 页面渲染
 - `tests/test_duplicate_comments.py`：批注重复分组（仅批注参与、忽略空白与大小写、跨文件、非批注不参与）
-- `tests/test_excel_export.py`：明细表头与行数、跳转超链接、本地路径链接、重复批注列、统计表重复汇总
-- `tests/test_real_samples.py`：`samples/real/` 四份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
+- `tests/test_excel_export.py`：明细表头与行数、修订内容列、跳转超链接、本地路径链接、重复批注列、统计表重复汇总与修订汇总
+- `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
 ## 目录结构
 
@@ -61,7 +62,7 @@ python -m unittest discover -s tests -v
 app.py                      FastAPI 服务 / API / 静态页面托管
 reviewhub/
   extractors.py             统一记录模型 + .eddx 解析器 + 图例识别 + 标红判定 + 批注重复分组
-  docx_extract.py           .docx 批注 / 标红 / 预览块解析器
+  docx_extract.py           .docx 批注 / 修订 / 标红 / 预览块解析器
   pdf_extract.py            .pdf 批注 / 标红 / 页面渲染解析器
   excel_export.py           Excel 导出（明细 + 统计、超链接、批注重复汇总）
 static/
@@ -87,7 +88,8 @@ output/                    导出的 Excel（已 gitignore）
 - 正文在 `word/document.xml`，批注在 `word/comments.xml`（`w:comment` 的 `author/date` 属性 + 正文）
 - 批注锚定范围由 `w:commentRangeStart` / `w:commentRangeEnd` 的 `w:id` 界定，`w:commentReference` 定位所在段落
 - 文字颜色在 `w:rPr/w:color/@w:val`；字号 `w:sz` 为半磅值
-- 定位ID：批注 `comment-{id}`，标红 `red-{段落下标}-{序号}`
+- 修订：`w:ins` / `w:moveTo` 内的文字为插入，`w:del` / `w:moveFrom` 内的 `w:delText` 为删除；`w:author` / `w:date` 提供修订人与时间
+- 定位ID：批注 `comment-{id}`，标红 `red-{段落下标}-{序号}`，修订 `rev-{段落下标}-{序号}`
 
 ### `.pdf`
 - 用 PyMuPDF 读取 `page.annots()`：高亮类批注取 `QuadPoints` 顶点转矩形，其余取 `Rect`；`info` 提供 content/title/date
@@ -99,6 +101,7 @@ output/                    导出的 Excel（已 gitignore）
 ## 后续接入约定
 
 - `reviewhub/extractors.py::extract_file(path)` 按扩展名分发（`.eddx` / `.docx` / `.pdf`）
-- 统一记录模型字段：`locator/locatorType/shapeType/category/text/marked/markedText/note/author/commentDate/anchorText/commentGroup/commentCount`，PDF 额外带 `rects` 浮层矩形
-- 重复文案汇总**只针对批注**，由 `group_duplicate_comments(records)` 在合并多文件记录后统一计算；eddx 图形文本与文档正文不做重复筛查
-- 预览与跳转：eddx 用自绘 HTML/SVG 预览按形状 ID 高亮定位；docx 用段落版式预览按定位ID 高亮锚点/标红；pdf 用页面渲染图 + 坐标浮层定位；Excel 跳转链接格式统一不变
+- 统一记录模型字段：`locator/locatorType/shapeType/category/text/marked/markedText/note/author/commentDate/anchorText/revisionText/revisionType/commentGroup/commentCount`，PDF 额外带 `rects` 浮层矩形
+- 修订记录：`locatorType="revision"`、`revisionType` 为 `insert` / `delete`、`revisionText` 为修订片段、`author` / `commentDate` 复用为修订人 / 修订时间
+- 重复文案汇总**只针对批注**，由 `group_duplicate_comments(records)` 在合并多文件记录后统一计算；eddx 图形文本、文档正文与修订不做重复筛查
+- 预览与跳转：eddx 用自绘 HTML/SVG 预览按形状 ID 高亮定位；docx 用段落版式预览按定位ID 高亮锚点/修订/标红；pdf 用页面渲染图 + 坐标浮层定位；Excel 跳转链接格式统一不变

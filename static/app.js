@@ -95,7 +95,7 @@ function renderFiles() {
     const sum = state.summaries[f.name];
     sub.textContent = sum
       ? (sum.supported
-          ? `${fmtSize(f.size)} · ${sum.recordCount} 条 · 标红 ${sum.markedCount}` + (sum.commentCount ? ` · 批注 ${sum.commentCount}` : '')
+          ? `${fmtSize(f.size)} · ${sum.recordCount} 条 · 标红 ${sum.markedCount}` + (sum.commentCount ? ` · 批注 ${sum.commentCount}` : '') + (sum.revisionCount ? ` · 修订 ${sum.revisionCount}` : '')
           : `${fmtSize(f.size)} · 待接入`)
       : fmtSize(f.size);
     meta.appendChild(name);
@@ -375,6 +375,13 @@ function renderDocxPreview(pv, wrap, title) {
       if (run.italic) el.style.fontStyle = 'italic';
       if (run.underline) el.style.textDecoration = 'underline';
       if (run.size) el.style.fontSize = run.size + 'pt';
+      if (run.revType === 'insert') el.classList.add('rev-run', 'rev-ins');
+      else if (run.revType === 'delete') el.classList.add('rev-run', 'rev-del');
+      if (run.revLocator) {
+        el.classList.add('doc-rev');
+        el.dataset.locator = run.revLocator;
+        el.title = `${run.revType === 'delete' ? '删除' : '插入'}修订${run.revAuthor ? ' · ' + run.revAuthor : ''}${run.revDate ? ' · ' + run.revDate : ''}：${run.text}`;
+      }
       if (run.redLocator) {
         el.classList.add('doc-mark');
         el.dataset.locator = run.redLocator;
@@ -451,9 +458,10 @@ function filteredRecords() {
     if (r.file !== state.active) return false;
     if (state.filter === 'red' && !(r.marked && r.marked.length)) return false;
     if (state.filter === 'comment' && r.locatorType !== 'comment') return false;
+    if (state.filter === 'revision' && r.locatorType !== 'revision') return false;
     if (state.filter === 'note' && r.category !== '备注信息') return false;
     if (kw) {
-      const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file} ${r.note || ''} ${r.author || ''} ${r.anchorText || ''}`.toLowerCase();
+      const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file} ${r.note || ''} ${r.author || ''} ${r.anchorText || ''} ${r.revisionText || ''}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
@@ -518,6 +526,19 @@ function renderRecords() {
       body.className = 'rec-text rec-context';
       body.textContent = r.text ? `上下文：${r.text}` : '';
       if (r.text) card.appendChild(body);
+    } else if (r.locatorType === 'revision') {
+      const meta = document.createElement('div');
+      meta.className = 'rec-meta';
+      meta.textContent = [r.author || '未知修订人', r.commentDate].filter(Boolean).join(' · ');
+      card.appendChild(meta);
+      const rev = document.createElement('div');
+      rev.className = 'rec-rev ' + (r.revisionType === 'delete' ? 'rec-rev-del' : 'rec-rev-ins');
+      rev.textContent = `${r.revisionType === 'delete' ? '删除' : '插入'}：${r.revisionText || ''}`;
+      card.appendChild(rev);
+      const body = document.createElement('div');
+      body.className = 'rec-text rec-context';
+      body.textContent = r.text ? `修订后原文：${r.text}` : '';
+      if (r.text) card.appendChild(body);
     } else {
       const body = document.createElement('div');
       body.className = 'rec-text';
@@ -547,7 +568,7 @@ function renderRecords() {
 }
 
 function markShapeSelected(rec, scroll) {
-  document.querySelectorAll('.node.selected, .doc-mark.selected, .comment-anchor.selected, .pdf-overlay.selected')
+  document.querySelectorAll('.node.selected, .doc-mark.selected, .doc-rev.selected, .comment-anchor.selected, .pdf-overlay.selected')
     .forEach(n => n.classList.remove('selected'));
   const locator = String(rec.locator);
   const pdfEls = document.querySelectorAll(`.pdf-overlay[data-locator="${CSS.escape(locator)}"]`);

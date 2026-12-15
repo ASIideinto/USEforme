@@ -21,6 +21,8 @@ Unified record model (one row in the Excel export):
         "author": "",                # Word/PDF comment author
         "commentDate": "",           # Word/PDF comment timestamp
         "anchorText": "",            # text the comment is anchored to
+        "revisionText": "",          # changed text of a Word tracked change
+        "revisionType": "",          # "insert" | "delete" for Word tracked changes
         "commentGroup": None,        # duplicate-comment consolidation (comments only)
         "commentCount": 1,           # duplicate-comment consolidation (comments only)
     }

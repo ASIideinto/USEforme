@@ -16,6 +16,7 @@ SAMPLE_DIR = Path(__file__).resolve().parents[1] / "samples" / "real"
 EDDX = SAMPLE_DIR / "飞行器启动流程图.eddx"
 DOCX_A = SAMPLE_DIR / "专业综合创新实验指导书.docx"
 DOCX_B = SAMPLE_DIR / "专业综合创新实验指导书1.docx"
+DOCX_REV = SAMPLE_DIR / "专业综合创新实验指导书_修订版.docx"
 PDF = SAMPLE_DIR / "专业综合创新实验指导书.pdf"
 MISSING_NOTE = "本地真实样本不存在（samples/ 已 gitignore）"
 
@@ -99,6 +100,50 @@ class RealDocxSampleTest(unittest.TestCase):
             [r["markedText"] for r in reds],
             ["注意", "注意：组内实验报告不能雷同。"],
         )
+
+
+class RealRevisionSampleTest(unittest.TestCase):
+    @unittest.skipUnless(DOCX_REV.is_file(), MISSING_NOTE)
+    def test_revision_docx_baseline(self):
+        res = extract_file(DOCX_REV)
+        recs = res["records"]
+        self.assertEqual(res["type"], "docx")
+        self.assertEqual(len(recs), 9)
+
+        revs = [r for r in recs if r["locatorType"] == "revision"]
+        reds = [r for r in recs if r["locatorType"] == "red"]
+        comments = [r for r in recs if r["locatorType"] == "comment"]
+        self.assertEqual(len(revs), 7)
+        self.assertEqual(len(reds), 1)
+        self.assertEqual(len(comments), 1)
+
+        self.assertEqual(
+            [(r["locator"], r["category"], r["revisionText"]) for r in revs],
+            [
+                ("rev-4-0", "修订-删除", "实验报告不得抄袭。"),
+                ("rev-4-1", "修订-插入", "实验报告须独立完成，并附原始数据记录与误差分析。"),
+                ("rev-5-0", "修订-插入", "设计、搭建、"),
+                ("rev-5-1", "修订-删除", "不超过两人"),
+                ("rev-5-2", "修订-插入", "不超过三人"),
+                ("rev-8-0", "修订-插入", "其中实验报告须附签到表。"),
+                ("rev-10-0", "修订-删除", "逾期提交者按零分处理。"),
+            ],
+        )
+        self.assertEqual({r["author"] for r in revs}, {"张老师", "李工"})
+        self.assertEqual(revs[0]["commentDate"], "2026-12-16 09:15")
+        # deleted text disappears from the final paragraph text
+        self.assertEqual(revs[0]["text"], "实验报告须独立完成，并附原始数据记录与误差分析。")
+        self.assertEqual(revs[1]["text"], "实验报告须独立完成，并附原始数据记录与误差分析。")
+        self.assertEqual(
+            revs[2]["text"],
+            "实验分为设计、搭建、调试三个环节，每组人数不超过三人。",
+        )
+        self.assertEqual(revs[6]["text"], "实验成绩按优秀、良好、合格、不合格四级记载。")
+
+        self.assertEqual(reds[0]["markedText"], "注意：")
+        self.assertEqual(reds[0]["text"], "注意：组内实验报告不能雷同。")
+        self.assertEqual(comments[0]["author"], "王主任")
+        self.assertEqual(comments[0]["anchorText"], "不能雷同")
 
 
 class RealPdfSampleTest(unittest.TestCase):
