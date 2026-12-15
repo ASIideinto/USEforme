@@ -16,6 +16,7 @@
       </div>
     </div>
     <div class="actions">
+      <label class="redact-toggle" title="导出时隐藏本地绝对路径（Excel 的本地文件路径列留空）"><input type="checkbox" id="chkRedact"><span>导出脱敏</span></label>
       <button id="btnCompare" class="btn ghost">对比审阅</button>
       <button id="btnUpload" class="btn ghost">＋ 上传文件</button>
       <input type="file" id="fileInput" multiple accept=".eddx,.docx,.pdf" hidden>
@@ -34,6 +35,11 @@
     <section class="panel preview-panel">
       <div class="panel-head">
         <span id="previewTitle">预览</span>
+        <div class="rev-modes" id="revMode" hidden>
+          <button class="chip active" data-revmode="markup" title="显示插入/删除修订标记">修订标记</button>
+          <button class="chip" data-revmode="original" title="拒绝全部修订，显示原稿">原稿</button>
+          <button class="chip" data-revmode="final" title="接受全部修订，显示终稿">终稿</button>
+        </div>
         <div class="zoom-controls" id="zoomControls">
           <button id="zoomOut" class="icon-btn" title="缩小">－</button>
           <span id="zoomLabel">100%</span>

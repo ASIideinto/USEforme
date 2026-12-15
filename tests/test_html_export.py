@@ -1,10 +1,14 @@
 """Regression tests for the offline single-file HTML workbench export."""
 from __future__ import annotations
 
+import base64
+import io
 import json
 import re
 import unittest
 from pathlib import Path
+
+from openpyxl import load_workbook
 
 from _fixtures import TempDirCase, make_docx, make_docx_revisions, make_eddx, make_pdf
 from reviewhub.compare import build_compare
@@ -124,6 +128,32 @@ class HtmlExportTest(TempDirCase):
         self.assertNotEqual(first, second)
         self.assertTrue(first.exists() and second.exists())
         self.assertTrue(first.name.startswith("审阅工作台_") and first.suffix == ".html")
+
+
+    def test_redacted_snapshot_omits_local_paths(self):
+        results, records, files, local_paths = self._build_all()
+        xlsx = save_workbook(
+            records, "http://127.0.0.1:8000", local_paths, self.tmp / "out", hide_paths=True,
+        )
+        data = build_inline_data(
+            results, records, files, base_url="http://127.0.0.1:8000",
+            local_paths=local_paths, xlsx_path=xlsx,
+        )
+        # local_paths are still used for PDF rendering, but never serialised
+        self.assertNotIn(str(self.tmp), json.dumps(data, ensure_ascii=False))
+
+        # embedded Excel has blank local-path column and no hyperlinks
+        b64 = data["xlsx"]["data"].split(",", 1)[1]
+        wb = load_workbook(io.BytesIO(base64.b64decode(b64)))
+        ws = wb["明细"]
+        for row in range(2, ws.max_row + 1):
+            self.assertIn(ws[f"V{row}"].value, (None, ""), row)
+            self.assertIsNone(ws[f"V{row}"].hyperlink, row)
+
+        # PDF page images are still embedded in the redacted snapshot
+        pdf_name = next(r["file"] for r in results if r.get("type") == "pdf")
+        self.assertIn(pdf_name, data["pdfImages"])
+        self.assertTrue(data["pdfImages"][pdf_name]["1"].startswith("data:image/jpeg;base64,"))
 
 
 if __name__ == "__main__":

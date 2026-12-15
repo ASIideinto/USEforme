@@ -149,6 +149,40 @@ class ExcelExportTest(TempDirCase):
         self.assertEqual(rows[rev_idx + 1][:4], ["修订人", "插入", "删除", "合计"])
         self.assertEqual(rows[rev_idx + 2][:4], ["王五", 1, 0, 1])
 
+    def test_redact_hides_local_paths(self):
+        records = self._records()
+        local = self.tmp / "专业指导书.docx"
+        local.write_text("placeholder", encoding="utf-8")
+
+        out = save_workbook(
+            records,
+            "http://127.0.0.1:8000/",
+            {records[0]["file"]: str(local)},
+            self.tmp / "out",
+            hide_paths=True,
+        )
+        wb = load_workbook(out)
+        ws = wb["明细"]
+        self.assertEqual(ws["V1"].value, "本地文件路径")
+        for row in range(2, 7):
+            self.assertIn(ws[f"V{row}"].value, (None, ""), row)
+            self.assertIsNone(ws[f"V{row}"].hyperlink, row)
+        # workbench jump links are not local filesystem paths and stay intact
+        self.assertIsNotNone(ws["U2"].hyperlink)
+        self.assertIn("/view?file=", ws["U2"].hyperlink.target)
+
+        # default (non-redacted) export still carries the local path hyperlink
+        plain = load_workbook(
+            save_workbook(
+                records,
+                "http://127.0.0.1:8000/",
+                {records[0]["file"]: str(local)},
+                self.tmp / "out",
+            )
+        )["明细"]
+        self.assertEqual(plain["V2"].value, str(local))
+        self.assertEqual(plain["V2"].hyperlink.target, Path(local).resolve().as_uri())
+
     def test_empty_records_workbook(self):
         wb = build_workbook([], "http://127.0.0.1:8000")
         ws = wb["明细"]

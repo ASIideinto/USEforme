@@ -59,8 +59,13 @@ LINK_COL = 21
 PATH_COL = 22
 
 
-def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, str] | None = None) -> Workbook:
-    local_paths = local_paths or {}
+def build_workbook(
+    records: list[dict],
+    base_url: str,
+    local_paths: dict[str, str] | None = None,
+    hide_paths: bool = False,
+) -> Workbook:
+    local_paths = {} if hide_paths else (local_paths or {})
     wb = Workbook()
     ws = wb.active
     ws.title = "明细"
@@ -295,9 +300,15 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
 _save_lock = threading.Lock()
 
 
-def save_workbook(records: list[dict], base_url: str, local_paths: dict[str, str] | None, out_dir: Path) -> Path:
+def save_workbook(
+    records: list[dict],
+    base_url: str,
+    local_paths: dict[str, str] | None,
+    out_dir: Path,
+    hide_paths: bool = False,
+) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
-    wb = build_workbook(records, base_url, local_paths)
+    wb = build_workbook(records, base_url, local_paths, hide_paths=hide_paths)
     # Serialize naming + save so two concurrent exports never overwrite each other.
     with _save_lock:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

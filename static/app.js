@@ -13,6 +13,7 @@ const state = {
   autoScale: 1,
   compare: null,
   compareFilter: 'all',
+  revMode: 'markup',
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -260,6 +261,8 @@ function renderPreview(name) {
     const wrap = $('#previewWrap');
     wrap.innerHTML = '';
     const title = $('#previewTitle');
+    const revBox = $('#revMode');
+    if (revBox) revBox.hidden = !(pv.type === 'docx' && pv.supported !== false);
     if (!pv.supported) {
       const div = document.createElement('div');
       div.className = 'empty';
@@ -437,9 +440,24 @@ function renderPdfPreview(pv, wrap, title) {
   }
 }
 
+function syncRevModeButtons() {
+  document.querySelectorAll('#revMode [data-revmode]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.revmode === state.revMode);
+  });
+}
+
+function setRevMode(mode) {
+  if (state.revMode === mode) return Promise.resolve();
+  state.revMode = mode;
+  syncRevModeButtons();
+  if (state.active && state.selected.has(state.active)) return renderPreview(state.active);
+  return Promise.resolve();
+}
+
 function renderDocxPreview(pv, wrap, title) {
   title.textContent = `${pv.name} · Word 文档`;
   $('#zoomLabel').textContent = Math.round(state.zoom * 100) + '%';
+  const revMode = state.revMode;
   const page = document.createElement('div');
   page.className = 'doc-page';
   page.style.zoom = state.zoom;
@@ -462,6 +480,11 @@ function renderDocxPreview(pv, wrap, title) {
     }
     for (const run of b.runs) {
       if (!run.text) continue;
+      const isIns = run.revType === 'insert';
+      const isDel = run.revType === 'delete';
+      // 原稿=拒绝全部修订（隐藏插入），终稿=接受全部修订（隐藏删除）
+      if (revMode === 'original' && isIns) continue;
+      if (revMode === 'final' && isDel) continue;
       const el = document.createElement('span');
       el.textContent = run.text;
       const red = isRed(run.color);
@@ -474,12 +497,14 @@ function renderDocxPreview(pv, wrap, title) {
       if (run.italic) el.style.fontStyle = 'italic';
       if (run.underline) el.style.textDecoration = 'underline';
       if (run.size) el.style.fontSize = run.size + 'pt';
-      if (run.revType === 'insert') el.classList.add('rev-run', 'rev-ins');
-      else if (run.revType === 'delete') el.classList.add('rev-run', 'rev-del');
-      if (run.revLocator) {
-        el.classList.add('doc-rev');
-        el.dataset.locator = run.revLocator;
-        el.title = `${run.revType === 'delete' ? '删除' : '插入'}修订${run.revAuthor ? ' · ' + run.revAuthor : ''}${run.revDate ? ' · ' + run.revDate : ''}：${run.text}`;
+      if (revMode === 'markup') {
+        if (isIns) el.classList.add('rev-run', 'rev-ins');
+        else if (isDel) el.classList.add('rev-run', 'rev-del');
+        if (run.revLocator) {
+          el.classList.add('doc-rev');
+          el.dataset.locator = run.revLocator;
+          el.title = `${isDel ? '删除' : '插入'}修订${run.revAuthor ? ' · ' + run.revAuthor : ''}${run.revDate ? ' · ' + run.revDate : ''}：${run.text}`;
+        }
       }
       if (run.redLocator) {
         el.classList.add('doc-mark');
@@ -709,6 +734,12 @@ async function selectRecord(rec) {
   document.querySelectorAll('.record-card').forEach(c => c.classList.toggle('active', c.dataset.key === rec.key));
   const card = document.querySelector(`.record-card[data-key="${CSS.escape(rec.key)}"]`);
   if (card) card.scrollIntoView({ block: 'nearest' });
+  if (rec.locatorType === 'revision' && state.revMode !== 'markup') {
+    // 修订记录在原稿/终稿视图下可能被隐藏，自动切回修订标记再定位
+    state.revMode = 'markup';
+    syncRevModeButtons();
+    if (state.active === rec.file) await renderPreview(rec.file);
+  }
   if (state.active !== rec.file) {
     if (state.selected.has(rec.file)) {
       state.active = rec.file;
@@ -1007,9 +1038,10 @@ function bindEvents() {
     const btn = $('#btnExport');
     if (btn.disabled) return;
     btn.disabled = true;
-    toast('正在生成 Excel，请稍候…');
+    const redact = $('#chkRedact') && $('#chkRedact').checked ? '&redact=1' : '';
+    toast(redact ? '正在生成 Excel（已脱敏，隐藏本地路径）…' : '正在生成 Excel，请稍候…');
     try {
-      const name = await downloadFromUrl('/api/export?' + qsFiles(names), '审阅汇总.xlsx');
+      const name = await downloadFromUrl('/api/export?' + qsFiles(names) + redact, '审阅汇总.xlsx');
       toast('已导出：' + name);
     } catch (e) {
       toast('导出失败：' + e.message + '，请重试');
@@ -1026,9 +1058,12 @@ function bindEvents() {
     if (!state.records.length) { toast('当前没有可导出的条目'); return; }
     if (btnHtml.disabled) return;
     btnHtml.disabled = true;
-    toast('正在生成离线 HTML 工作台（含预览与 Excel），请稍候…');
+    const redact = $('#chkRedact') && $('#chkRedact').checked ? '&redact=1' : '';
+    toast(redact
+      ? '正在生成离线 HTML 工作台（已脱敏，隐藏本地路径），请稍候…'
+      : '正在生成离线 HTML 工作台（含预览与 Excel），请稍候…');
     try {
-      const name = await downloadFromUrl('/api/export_html?' + qsFiles(names), '审阅工作台.html');
+      const name = await downloadFromUrl('/api/export_html?' + qsFiles(names) + redact, '审阅工作台.html');
       toast('已导出：' + name);
     } catch (e) {
       toast('导出失败：' + e.message + '，请重试');
@@ -1037,13 +1072,16 @@ function bindEvents() {
     }
   });
 
-  document.querySelectorAll('.chip').forEach((chip) => {
+  document.querySelectorAll('.filters .chip').forEach((chip) => {
     chip.addEventListener('click', () => {
-      document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+      document.querySelectorAll('.filters .chip').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
       state.filter = chip.dataset.filter;
       renderRecords();
     });
+  });
+  document.querySelectorAll('#revMode [data-revmode]').forEach((btn) => {
+    btn.addEventListener('click', () => { setRevMode(btn.dataset.revmode); });
   });
   $('#searchInput').addEventListener('input', (e) => {
     state.search = e.target.value;
@@ -1084,11 +1122,14 @@ function bindEvents() {
 
 /* ---------- boot ---------- */
 async function boot() {
+  syncRevModeButtons();
   if (window.__INLINE__) {
     const up = $('#btnUpload');
     if (up) up.hidden = true;
     const bh = $('#btnExportHtml');
     if (bh) bh.hidden = true;
+    const rt = document.querySelector('.redact-toggle');
+    if (rt) rt.hidden = true;
     const h1 = document.querySelector('.brand h1');
     if (h1) h1.textContent = '审阅文本汇总工作台 · 离线快照';
     const sub = document.querySelector('.brand p');
@@ -1108,6 +1149,11 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   const viewFile = params.get('file');
   const viewShape = params.get('shape');
+  const revParam = params.get('rev');
+  if (revParam === 'markup' || revParam === 'original' || revParam === 'final') {
+    state.revMode = revParam;
+    syncRevModeButtons();
+  }
   state.files.forEach(f => state.selected.add(f.name));
   if (viewFile && state.files.some(f => f.name === viewFile)) state.active = viewFile;
   await refreshAll();

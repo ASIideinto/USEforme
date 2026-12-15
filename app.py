@@ -176,17 +176,22 @@ def api_pdf_page(file: str = Query(...), page: int = Query(1), scale: float = Qu
 
 
 @app.get("/api/export")
-def api_export(request: Request, files: list[str] | None = Query(default=None)):
+def api_export(
+    request: Request,
+    files: list[str] | None = Query(default=None),
+    redact: bool = Query(default=False),
+):
     results, records = _collect(files)
     if not records:
         raise HTTPException(status_code=400, detail="没有可导出的条目，请先选择包含内容的文件")
     local_paths = {}
-    for res in results:
-        p = _find_file(res["file"])
-        if p is not None:
-            local_paths[res["file"]] = str(p)
+    if not redact:
+        for res in results:
+            p = _find_file(res["file"])
+            if p is not None:
+                local_paths[res["file"]] = str(p)
     base_url = str(request.base_url).rstrip("/")
-    out_path = save_workbook(records, base_url, local_paths, OUTPUT_DIR)
+    out_path = save_workbook(records, base_url, local_paths, OUTPUT_DIR, hide_paths=redact)
     return FileResponse(
         out_path,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -204,7 +209,11 @@ def api_compare(files: list[str] | None = Query(default=None)):
 
 
 @app.get("/api/export_html")
-def api_export_html(request: Request, files: list[str] | None = Query(default=None)):
+def api_export_html(
+    request: Request,
+    files: list[str] | None = Query(default=None),
+    redact: bool = Query(default=False),
+):
     """Export a self-contained offline workbench HTML snapshot."""
     names = _resolve_names(files)
     results, records = _collect(names)
@@ -216,7 +225,9 @@ def api_export_html(request: Request, files: list[str] | None = Query(default=No
         if p is not None:
             local_paths[res["file"]] = str(p)
     base_url = str(request.base_url).rstrip("/")
-    xlsx_path = save_workbook(records, base_url, local_paths, OUTPUT_DIR)
+    # redact=True: the embedded Excel hides local absolute paths; local_paths is
+    # still needed internally to render PDF page images into the snapshot.
+    xlsx_path = save_workbook(records, base_url, local_paths, OUTPUT_DIR, hide_paths=redact)
     wanted = set(names)
     file_items = [f for f in _list_files() if f["name"] in wanted]
     try:
