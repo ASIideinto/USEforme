@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -18,6 +19,7 @@ STATIC_DIR = BASE_DIR / "static"
 PDF_EMBED_SCALE = 2.0
 PDF_EMBED_QUALITY = 82
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_save_lock = threading.Lock()
 
 
 def summarize_result(res: dict) -> dict:
@@ -163,11 +165,12 @@ def save_static_workbench(
         xlsx_path=xlsx_path,
     )
     html = render_html(data)
-    stem = "审阅工作台_" + time.strftime("%Y%m%d_%H%M%S")
-    out_path = out_dir / f"{stem}.html"
-    n = 2
-    while out_path.exists():
-        out_path = out_dir / f"{stem}_{n}.html"
-        n += 1
-    out_path.write_text(html, encoding="utf-8")
+    with _save_lock:
+        stem = "审阅工作台_" + time.strftime("%Y%m%d_%H%M%S")
+        out_path = out_dir / f"{stem}.html"
+        n = 2
+        while out_path.exists():
+            out_path = out_dir / f"{stem}_{n}.html"
+            n += 1
+        out_path.write_text(html, encoding="utf-8")
     return out_path

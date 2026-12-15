@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+import threading
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -241,12 +242,21 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
     return wb
 
 
+_save_lock = threading.Lock()
+
+
 def save_workbook(records: list[dict], base_url: str, local_paths: dict[str, str] | None, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     wb = build_workbook(records, base_url, local_paths)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = out_dir / f"审阅汇总_{stamp}.xlsx"
-    wb.save(path)
+    # Serialize naming + save so two concurrent exports never overwrite each other.
+    with _save_lock:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = out_dir / f"审阅汇总_{stamp}.xlsx"
+        n = 2
+        while path.exists():
+            path = out_dir / f"审阅汇总_{stamp}_{n}.xlsx"
+            n += 1
+        wb.save(path)
     return path
 
 

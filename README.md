@@ -40,12 +40,16 @@
 pip install -r requirements.txt
 python app.py                # 默认 http://127.0.0.1:8000
 python app.py --port 8080    # 自定义端口
+python app.py --open         # 启动后自动用默认浏览器打开
 ```
+
+Windows 下可直接双击 `start.bat`：自动检查 Python 与依赖（缺失时按 `requirements.txt` 安装）、启动服务并打开浏览器；若工作台已在 8000 端口运行，则直接打开浏览器而不会重复启动。
 
 浏览器打开 http://127.0.0.1:8000 。
 
 - 把待处理的文件放进 `samples/real/`，或直接在页面右上角「上传文件」
 - 勾选多个文件 → 右侧汇总明细 → 「导出 Excel」或「导出离线 HTML」
+- 导出由前端 `fetch` 拉取完整文件后再以 blob 下载（空响应或网络中断自动重试一次）；服务端每次导出生成唯一文件名（同一秒内重复导出追加 `_2`、`_3`… 后缀），并发导出不会互相覆盖
 - Excel 里的跳转链接需要工作台处于运行状态；离线 HTML 快照内的定位不依赖服务
 
 ## 测试
@@ -66,6 +70,7 @@ python -m unittest discover -s tests -v
 
 ```
 app.py                      FastAPI 服务 / API / 静态页面托管
+start.bat                   Windows 一键启动（检查依赖 → 启动服务 → 打开浏览器）
 reviewhub/
   extractors.py             统一记录模型 + .eddx 解析器 + 图例识别 + 标红判定 + 批注重复分组
   docx_extract.py           .docx 批注 / 修订 / 标红 / 预览块解析器

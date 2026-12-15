@@ -230,14 +230,40 @@ def api_link(file: str, shape: str = "", page: int = 1):
     return {"url": f"/view?file={quote(file)}&page={page}&shape={quote(shape)}"}
 
 
+def _probe_running(host: str, port: int) -> bool:
+    """Return True when a workbench instance already answers on host:port."""
+    import urllib.request
+
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    try:
+        with urllib.request.urlopen(f"http://{probe_host}:{port}/api/health", timeout=0.8) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def main():
+    import threading
+    import webbrowser
+
     import uvicorn
 
     parser = argparse.ArgumentParser(description="审阅文本汇总工作台")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--open", action="store_true", help="启动后用默认浏览器打开工作台")
     args = parser.parse_args()
-    print(f"审阅文本汇总工作台: http://{args.host}:{args.port}")
+
+    url = f"http://{args.host}:{args.port}"
+    if _probe_running(args.host, args.port):
+        print(f"工作台已在运行: {url}")
+        if args.open:
+            webbrowser.open(url)
+        return
+    if args.open:
+        # give uvicorn a moment to bind before opening the browser
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    print(f"审阅文本汇总工作台: {url}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

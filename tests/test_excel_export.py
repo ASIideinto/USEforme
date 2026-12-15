@@ -54,6 +54,11 @@ class ExcelExportTest(TempDirCase):
         self.assertTrue(out.exists())
         self.assertRegex(out.name, r"^审阅汇总_\d{8}_\d{6}\.xlsx$")
 
+        second = save_workbook(records, "http://127.0.0.1:8000/", None, self.tmp / "out")
+        self.assertNotEqual(second, out)
+        self.assertTrue(second.exists())
+        self.assertRegex(second.name, r"^审阅汇总_\d{8}_\d{6}(_\d+)?\.xlsx$")
+
         wb = load_workbook(out)
         self.assertEqual(wb.sheetnames, ["明细", "统计"])
         ws = wb["明细"]

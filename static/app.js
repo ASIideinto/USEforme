@@ -53,7 +53,73 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function filenameFromDisposition(header) {
+  if (!header) return '';
+  const star = /filename\*=utf-8''([^;]+)/i.exec(header);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, '')); } catch (_) {}
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1] : '';
+}
+
+function saveBlob(blob, name) {
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+}
+
+function dataUrlToBlob(dataUrl) {
+  const [head, b64] = String(dataUrl).split(',');
+  const mime = (/data:([^;]+)/.exec(head) || [])[1] || 'application/octet-stream';
+  const bin = atob(b64 || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+/* Fetch the generated export into memory first, then download it as a blob.
+   Retries once on network errors / empty bodies so an aborted stream (the old
+   IncompleteRead problem) does not surface to the user as a 0-byte download. */
+async function downloadFromUrl(url, fallbackName) {
+  let lastErr;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) {
+        let msg = `导出失败 (${res.status})`;
+        try {
+          const data = await res.json();
+          if (data.detail) msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+        } catch (_) {}
+        const err = new Error(msg);
+        err.retryable = res.status >= 500;
+        throw err;
+      }
+      const blob = await res.blob();
+      if (!blob.size) {
+        const err = new Error('导出文件为空');
+        err.retryable = true;
+        throw err;
+      }
+      const name = filenameFromDisposition(res.headers.get('Content-Disposition')) || fallbackName;
+      saveBlob(blob, name);
+      return name;
+    } catch (e) {
+      lastErr = e;
+      if (e && e.retryable === false) break;
+      if (attempt === 0) await new Promise(r => setTimeout(r, 400));
+    }
+  }
+  throw lastErr;
 }
 
 function normalizeHex(value) {
@@ -658,44 +724,48 @@ function bindEvents() {
     ev.target.value = '';
   });
 
-  $('#btnExport').addEventListener('click', () => {
+  $('#btnExport').addEventListener('click', async () => {
     const names = selectedNames();
     if (!names.length) { toast('请先勾选要导出的文件'); return; }
     if (!state.records.length) { toast('当前没有可导出的条目'); return; }
     if (window.__INLINE__) {
       const x = window.__INLINE__.xlsx;
       if (!x) { toast('该离线快照未内嵌 Excel 汇总'); return; }
-      const a = document.createElement('a');
-      a.href = x.data;
-      a.download = x.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      saveBlob(dataUrlToBlob(x.data), x.name);
       toast('已保存快照内嵌的 Excel 汇总（包含快照内全部文件）');
       return;
     }
-    const a = document.createElement('a');
-    a.href = '/api/export?' + qsFiles(names);
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    const btn = $('#btnExport');
+    if (btn.disabled) return;
+    btn.disabled = true;
     toast('正在生成 Excel，请稍候…');
+    try {
+      const name = await downloadFromUrl('/api/export?' + qsFiles(names), '审阅汇总.xlsx');
+      toast('已导出：' + name);
+    } catch (e) {
+      toast('导出失败：' + e.message + '，请重试');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   const btnHtml = $('#btnExportHtml');
-  if (btnHtml) btnHtml.addEventListener('click', () => {
+  if (btnHtml) btnHtml.addEventListener('click', async () => {
     if (window.__INLINE__) { toast('当前已经是离线快照'); return; }
     const names = selectedNames();
     if (!names.length) { toast('请先勾选要导出的文件'); return; }
     if (!state.records.length) { toast('当前没有可导出的条目'); return; }
-    const a = document.createElement('a');
-    a.href = '/api/export_html?' + qsFiles(names);
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    if (btnHtml.disabled) return;
+    btnHtml.disabled = true;
     toast('正在生成离线 HTML 工作台（含预览与 Excel），请稍候…');
+    try {
+      const name = await downloadFromUrl('/api/export_html?' + qsFiles(names), '审阅工作台.html');
+      toast('已导出：' + name);
+    } catch (e) {
+      toast('导出失败：' + e.message + '，请重试');
+    } finally {
+      btnHtml.disabled = false;
+    }
   });
 
   document.querySelectorAll('.chip').forEach((chip) => {
