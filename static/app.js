@@ -94,7 +94,9 @@ function renderFiles() {
     sub.className = 'file-sub';
     const sum = state.summaries[f.name];
     sub.textContent = sum
-      ? (sum.supported ? `${fmtSize(f.size)} · ${sum.recordCount} 条 · 标红 ${sum.markedCount}` : `${fmtSize(f.size)} · 待接入`)
+      ? (sum.supported
+          ? `${fmtSize(f.size)} · ${sum.recordCount} 条 · 标红 ${sum.markedCount}` + (sum.commentCount ? ` · 批注 ${sum.commentCount}` : '')
+          : `${fmtSize(f.size)} · 待接入`)
       : fmtSize(f.size);
     meta.appendChild(name);
     meta.appendChild(sub);
@@ -172,6 +174,10 @@ function renderPreview(name) {
       div.textContent = pv.message || '该格式将在后续版本接入';
       wrap.appendChild(div);
       title.textContent = `${pv.name} · 待接入`;
+      return;
+    }
+    if (pv.type === 'docx') {
+      renderDocxPreview(pv, wrap, title);
       return;
     }
     if (!pv.pages || !pv.pages.length) {
@@ -271,6 +277,79 @@ function renderPreview(name) {
   });
 }
 
+function renderDocxPreview(pv, wrap, title) {
+  title.textContent = `${pv.name} · Word 文档`;
+  $('#zoomLabel').textContent = Math.round(state.zoom * 100) + '%';
+  const page = document.createElement('div');
+  page.className = 'doc-page';
+  page.style.zoom = state.zoom;
+  const commentMap = pv.comments || {};
+
+  for (const b of pv.blocks || []) {
+    const p = document.createElement('div');
+    p.className = 'doc-para' + (b.style ? ' doc-' + b.style : '') + (b.list ? ' doc-list' : '');
+    if (b.align) p.style.textAlign = b.align === 'both' ? 'justify' : b.align;
+    if (!b.runs || !b.runs.length) {
+      p.classList.add('doc-empty');
+      page.appendChild(p);
+      continue;
+    }
+    if (b.list) {
+      const mk = document.createElement('span');
+      mk.className = 'doc-list-mark';
+      mk.textContent = '• ';
+      p.appendChild(mk);
+    }
+    for (const run of b.runs) {
+      if (!run.text) continue;
+      const el = document.createElement('span');
+      el.textContent = run.text;
+      const red = isRed(run.color);
+      if (run.color) {
+        const c = normalizeHex(run.color);
+        if (c) el.style.color = c;
+      }
+      if (red) el.classList.add('red-run');
+      if (run.bold) el.style.fontWeight = '700';
+      if (run.italic) el.style.fontStyle = 'italic';
+      if (run.underline) el.style.textDecoration = 'underline';
+      if (run.size) el.style.fontSize = run.size + 'pt';
+      if (run.redLocator) {
+        el.classList.add('doc-mark');
+        el.dataset.locator = run.redLocator;
+      }
+      const cid = (run.commentIds || [])[0];
+      if (cid != null && commentMap[cid]) {
+        const outer = document.createElement('span');
+        outer.className = 'comment-anchor';
+        outer.dataset.locator = commentMap[cid].locator || ('comment-' + cid);
+        const info = commentMap[cid];
+        outer.title = `${info.author || '批注'}${info.date ? ' · ' + info.date : ''}：${info.note || ''}`;
+        outer.appendChild(el);
+        p.appendChild(outer);
+      } else {
+        p.appendChild(el);
+      }
+    }
+    page.appendChild(p);
+  }
+  wrap.appendChild(page);
+
+  page.querySelectorAll('[data-locator]').forEach(el => {
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const loc = el.dataset.locator;
+      const rec = state.records.find(r => r.file === state.active && String(r.locator) === loc);
+      if (rec) selectRecord(rec);
+    });
+  });
+
+  if (state.selectedKey) {
+    const rec = state.records.find(r => r.key === state.selectedKey);
+    if (rec && rec.file === pv.name) markShapeSelected(rec, false);
+  }
+}
+
 function renderRunsInto(el, blocks, opts = {}) {
   let maxSize = 0;
   blocks.forEach((paras) => paras.forEach((para) => para.forEach((r) => {
@@ -310,9 +389,10 @@ function filteredRecords() {
   return state.records.filter((r) => {
     if (r.file !== state.active) return false;
     if (state.filter === 'red' && !(r.marked && r.marked.length)) return false;
+    if (state.filter === 'comment' && r.locatorType !== 'comment') return false;
     if (state.filter === 'note' && r.category !== '备注信息') return false;
     if (kw) {
-      const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file}`.toLowerCase();
+      const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file} ${r.note || ''} ${r.author || ''} ${r.anchorText || ''}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
@@ -352,22 +432,52 @@ function renderRecords() {
     rid.className = 'rec-id';
     rid.textContent = `第${r.page}页 · ${r.shapeType}`;
     top.appendChild(rid);
+    if (r.locatorType === 'comment' && r.commentCount > 1) {
+      const dup = document.createElement('span');
+      dup.className = 'badge badge-dup';
+      dup.textContent = `重复批注×${r.commentCount}` + (r.commentGroup ? `（组${r.commentGroup}）` : '');
+      top.appendChild(dup);
+    }
     card.appendChild(top);
 
-    const body = document.createElement('div');
-    body.className = 'rec-text';
-    renderRunsInto(body, r.runs || [], {});
-    card.appendChild(body);
-
-    if (r.markedText) {
-      const m = document.createElement('div');
-      m.className = 'rec-marked';
-      m.textContent = `标红：${r.markedText}`;
-      card.appendChild(m);
+    if (r.locatorType === 'comment') {
+      const meta = document.createElement('div');
+      meta.className = 'rec-meta';
+      meta.textContent = [r.author || '未知批注人', r.commentDate].filter(Boolean).join(' · ');
+      card.appendChild(meta);
+      const note = document.createElement('div');
+      note.className = 'rec-note';
+      note.textContent = r.note || '（空批注）';
+      card.appendChild(note);
+      const anchor = document.createElement('div');
+      anchor.className = 'rec-anchor';
+      anchor.textContent = `批注原文：${r.anchorText || '（未锚定具体文本）'}`;
+      card.appendChild(anchor);
+      const body = document.createElement('div');
+      body.className = 'rec-text rec-context';
+      body.textContent = r.text ? `所在段落：${r.text}` : '';
+      if (r.text) card.appendChild(body);
+    } else {
+      const body = document.createElement('div');
+      body.className = 'rec-text';
+      renderRunsInto(body, r.runs || [], {});
+      card.appendChild(body);
+      if (r.markedText) {
+        const m = document.createElement('div');
+        m.className = 'rec-marked';
+        m.textContent = `标红：${r.markedText}`;
+        card.appendChild(m);
+      }
+    }
+    if (r.locatorType === 'comment' && r.commentCount > 1 && r.commentFiles && r.commentFiles.length) {
+      const d = document.createElement('div');
+      d.className = 'rec-dup';
+      d.textContent = `相同批注文案出现 ${r.commentCount} 处，涉及：${r.commentFiles.join('、')}`;
+      card.appendChild(d);
     }
     const f = document.createElement('div');
     f.className = 'rec-file';
-    f.textContent = r.file;
+    f.textContent = `${r.file} · ${r.locator}`;
     card.appendChild(f);
 
     card.addEventListener('click', () => selectRecord(r));
@@ -376,8 +486,16 @@ function renderRecords() {
 }
 
 function markShapeSelected(rec, scroll) {
-  document.querySelectorAll('.node.selected').forEach(n => n.classList.remove('selected'));
-  const node = document.querySelector(`.page-canvas[data-page="${rec.page}"] .node[data-shape-id="${CSS.escape(String(rec.locator))}"]`);
+  document.querySelectorAll('.node.selected, .doc-mark.selected, .comment-anchor.selected')
+    .forEach(n => n.classList.remove('selected'));
+  const locator = String(rec.locator);
+  const docEls = document.querySelectorAll(`.doc-page [data-locator="${CSS.escape(locator)}"]`);
+  if (docEls.length) {
+    docEls.forEach(el => el.classList.add('selected'));
+    if (scroll !== false) docEls[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+    return;
+  }
+  const node = document.querySelector(`.page-canvas[data-page="${rec.page}"] .node[data-shape-id="${CSS.escape(locator)}"]`);
   if (node) {
     node.classList.add('selected');
     if (scroll !== false) node.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });

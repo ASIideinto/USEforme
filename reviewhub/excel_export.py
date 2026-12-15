@@ -12,8 +12,10 @@ from openpyxl.utils import get_column_letter
 HEADER_FILL = PatternFill("solid", fgColor="1F4E79")
 HEADER_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="FFFFFF")
 BODY_FONT = Font(name="Microsoft YaHei", size=10)
+BOLD_FONT = Font(name="Microsoft YaHei", size=10, bold=True)
 LINK_FONT = Font(name="Microsoft YaHei", size=10, color="0563C1", underline="single")
 RED_FONT = Font(name="Microsoft YaHei", size=10, bold=True, color="C00000")
+AMBER_FONT = Font(name="Microsoft YaHei", size=10, color="B45309")
 THIN = Side(style="thin", color="D0D7DE")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 WRAP = Alignment(vertical="top", wrap_text=True)
@@ -23,14 +25,17 @@ HEADERS = [
     ("序号", 6),
     ("文件名", 26),
     ("页", 5),
-    ("形状ID", 8),
-    ("形状类型", 10),
-    ("分类", 18),
+    ("定位ID", 14),
+    ("类型", 10),
+    ("分类", 14),
     ("原文全文", 46),
     ("标红片段", 22),
     ("标红颜色", 12),
-    ("批注内容(预留)", 24),
-    ("批注人(预留)", 12),
+    ("批注内容", 26),
+    ("批注人", 14),
+    ("批注时间", 16),
+    ("锚定原文", 24),
+    ("重复批注", 12),
     ("X", 9),
     ("Y", 9),
     ("宽", 9),
@@ -38,6 +43,12 @@ HEADERS = [
     ("跳转链接", 44),
     ("本地文件路径", 46),
 ]
+
+CENTER_COLS = {1, 2, 3, 4, 5, 15, 16, 17, 18}
+RED_COL = 8
+DUP_COL = 14
+LINK_COL = 19
+PATH_COL = 20
 
 
 def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, str] | None = None) -> Workbook:
@@ -63,27 +74,46 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
             f"&page={r.get('page', 1)}&shape={_q(str(r.get('locator', '')))}"
         )
         path = local_paths.get(r["file"], "")
+        dup_count = r.get("commentCount", 1) if r.get("locatorType") == "comment" else 1
+        dup = (
+            f"组{r['commentGroup']} ×{dup_count}"
+            if r.get("commentGroup") and dup_count > 1 else ""
+        )
         values = [
-            i, r["file"], r.get("page", 1), r.get("locator", ""), r.get("shapeType", ""),
-            r.get("category", ""), r.get("text", ""), r.get("markedText", ""),
+            i,
+            r["file"],
+            r.get("page", 1),
+            r.get("locator", ""),
+            r.get("shapeType", ""),
+            r.get("category", ""),
+            r.get("text", ""),
+            r.get("markedText", ""),
             ", ".join(r.get("markedColors", [])),
-            r.get("note", ""), r.get("author", ""),
+            r.get("note", ""),
+            r.get("author", ""),
+            r.get("commentDate", ""),
+            r.get("anchorText", ""),
+            dup,
             r.get("x", 0), r.get("y", 0), r.get("w", 0), r.get("h", 0),
-            "跳转到工作台", path,
+            "跳转到工作台",
+            path,
         ]
         for col, v in enumerate(values, start=1):
             cell = ws.cell(row=row, column=col, value=v)
             cell.font = BODY_FONT
             cell.border = BORDER
-            cell.alignment = CENTER if col in (1, 2, 3, 4, 5, 12, 13, 14, 15) else WRAP
-        mark_cell = ws.cell(row=row, column=8)
+            cell.alignment = WRAP if col not in CENTER_COLS else CENTER
+        mark_cell = ws.cell(row=row, column=RED_COL)
         if mark_cell.value:
             mark_cell.font = RED_FONT
-        link_cell = ws.cell(row=row, column=16)
+        dup_cell = ws.cell(row=row, column=DUP_COL)
+        if dup:
+            dup_cell.font = AMBER_FONT
+        link_cell = ws.cell(row=row, column=LINK_COL)
         link_cell.hyperlink = jump_url
         link_cell.font = LINK_FONT
         link_cell.alignment = WRAP
-        path_cell = ws.cell(row=row, column=17)
+        path_cell = ws.cell(row=row, column=PATH_COL)
         if path:
             path_cell.hyperlink = Path(path).resolve().as_uri()
             path_cell.font = LINK_FONT
@@ -115,15 +145,8 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
     for i, f in enumerate(files, start=2):
         st.cell(row=i, column=1, value=f).font = BODY_FONT
         row_total = 0
-        row_red = 0
         for j, cat in enumerate(categories, start=2):
             n = matrix.get((f, cat), 0)
-            if not n:
-                # show red count for category if any
-                reds = sum(1 for r in records if r["file"] == f and r["category"] == cat and r.get("marked"))
-                n = 0
-            else:
-                n = matrix[(f, cat)]
             c = st.cell(row=i, column=j, value=n)
             c.font = BODY_FONT
             c.alignment = CENTER
@@ -133,20 +156,56 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
         st.cell(row=i, column=len(categories) + 3, value=row_red).alignment = CENTER
 
     last = len(files) + 1
-    st.cell(row=last + 1, column=1, value="合计").font = Font(name="Microsoft YaHei", size=10, bold=True)
+    st.cell(row=last + 1, column=1, value="合计").font = BOLD_FONT
     for j, cat in enumerate(categories, start=2):
         st.cell(row=last + 1, column=j, value=total_by_cat.get(cat, 0)).alignment = CENTER
     st.cell(row=last + 1, column=len(categories) + 2, value=len(records)).alignment = CENTER
     st.cell(row=last + 1, column=len(categories) + 3, value=sum(red_by_cat.values())).alignment = CENTER
-    st.cell(row=last + 3, column=1, value="含标红分类明细").font = Font(name="Microsoft YaHei", size=10, bold=True)
-    st.cell(row=last + 4, column=1, value="分类")
-    st.cell(row=last + 4, column=2, value="含标红条目数")
-    for k, (cat, n) in enumerate(sorted(red_by_cat.items()), start=last + 5):
+
+    row = last + 3
+    st.cell(row=row, column=1, value="含标红分类明细").font = BOLD_FONT
+    st.cell(row=row + 1, column=1, value="分类")
+    st.cell(row=row + 1, column=2, value="含标红条目数")
+    for k, (cat, n) in enumerate(sorted(red_by_cat.items()), start=row + 2):
         st.cell(row=k, column=1, value=cat).font = BODY_FONT
         st.cell(row=k, column=2, value=n).alignment = CENTER
+
+    # Duplicate comment consolidation (comments only)
+    dup_groups: dict[int, list[dict]] = {}
+    for r in records:
+        if r.get("locatorType") == "comment" and r.get("commentGroup"):
+            dup_groups.setdefault(int(r["commentGroup"]), []).append(r)
+    row = max(row + len(red_by_cat) + 4, last + 6)
+    st.cell(row=row, column=1, value="批注重复汇总（仅批注文案）").font = BOLD_FONT
+    dup_headers = ["重复组", "批注内容", "出现次数", "批注人", "涉及文件"]
+    for j, name in enumerate(dup_headers, start=1):
+        c = st.cell(row=row + 1, column=j, value=name)
+        c.font = HEADER_FONT
+        c.fill = HEADER_FILL
+        c.alignment = CENTER
+    if dup_groups:
+        for offset, (gid, members) in enumerate(sorted(dup_groups.items()), start=row + 2):
+            authors = "、".join(sorted({m.get("author", "") for m in members if m.get("author")}))
+            files_in = "、".join(sorted({m["file"] for m in members}))
+            st.cell(row=offset, column=1, value=f"组{gid}").alignment = CENTER
+            st.cell(row=offset, column=2, value=members[0].get("note", "")).font = BODY_FONT
+            st.cell(row=offset, column=2).alignment = WRAP
+            st.cell(row=offset, column=3, value=len(members)).alignment = CENTER
+            st.cell(row=offset, column=4, value=authors).font = BODY_FONT
+            st.cell(row=offset, column=5, value=files_in).font = BODY_FONT
+            st.cell(row=offset, column=5).alignment = WRAP
+        last_dup = row + 1 + len(dup_groups)
+    else:
+        st.cell(row=row + 2, column=1, value="（无重复批注）")
+        last_dup = row + 2
+
     st.column_dimensions["A"].width = 30
     for j in range(2, len(categories) + 4):
         st.column_dimensions[get_column_letter(j)].width = 16
+    for j, width in ((2, 30), (3, 10), (4, 24), (5, 40)):
+        if j >= len(categories) + 2:
+            current = st.column_dimensions[get_column_letter(j)].width
+            st.column_dimensions[get_column_letter(j)].width = max(current or 0, width)
     return wb
 
 

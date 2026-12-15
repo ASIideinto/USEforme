@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from reviewhub.excel_export import save_workbook
-from reviewhub.extractors import extract_file
+from reviewhub.extractors import extract_file, group_duplicate_comments
 
 BASE_DIR = Path(__file__).resolve().parent
 SAMPLES_DIR = BASE_DIR / "samples" / "real"
@@ -88,6 +88,7 @@ def _collect(files: Iterable[str] | None) -> tuple[list[dict], list[dict]]:
     records = []
     for res in results:
         records.extend(res.get("records", []))
+    group_duplicate_comments(records)
     return results, records
 
 
@@ -146,6 +147,7 @@ def api_extract(files: list[str] | None = Query(default=None)):
             "legend": res.get("legend", {}),
             "recordCount": len(res.get("records", [])),
             "markedCount": sum(1 for r in res.get("records", []) if r.get("marked")),
+            "commentCount": sum(1 for r in res.get("records", []) if r.get("locatorType") == "comment"),
         })
     return {"files": file_summaries, "records": records}
 
@@ -161,6 +163,8 @@ def api_preview(file: str = Query(...)):
         "pageCount": res.get("pageCount", 0),
         "legend": res.get("legend", {}),
         "pages": res.get("pages", []),
+        "blocks": res.get("blocks", []),
+        "comments": res.get("comments", {}),
     }
 
 

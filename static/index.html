@@ -12,7 +12,7 @@
       <div class="logo">审</div>
       <div>
         <h1>审阅文本汇总工作台</h1>
-        <p>eddx 标红 / 分类抽取 · Word / PDF 批注接口预留</p>
+        <p>eddx 标红 / 分类 · Word 批注 / 标红抽取 · PDF 接口预留</p>
       </div>
     </div>
     <div class="actions">
@@ -26,7 +26,7 @@
     <aside class="panel files-panel">
       <div class="panel-head"><span>文件</span><span id="fileCount" class="muted"></span></div>
       <div id="fileList" class="file-list"></div>
-      <div class="hint">支持 eddx / docx / pdf。docx、pdf 的批注抽取将在后续接入，当前先支持 eddx。</div>
+      <div class="hint">支持 eddx / docx / pdf。eddx 按图例分类并抽取标红；docx 抽取批注与标红文本；pdf 批注抽取后续接入。</div>
     </aside>
 
     <section class="panel preview-panel">
@@ -49,8 +49,9 @@
       <div class="filters">
         <button class="chip active" data-filter="all">全部</button>
         <button class="chip" data-filter="red">含标红</button>
+        <button class="chip" data-filter="comment">批注</button>
         <button class="chip" data-filter="note">备注信息</button>
-        <input id="searchInput" placeholder="搜索文本 / 形状ID / 分类">
+        <input id="searchInput" placeholder="搜索文本 / 批注 / 批注人 / ID">
       </div>
       <div id="recordList" class="record-list"></div>
     </aside>

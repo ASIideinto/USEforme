@@ -17,11 +17,17 @@ Unified record model (one row in the Excel export):
         "marked": [{"text": "XXX", "color": "#ff0000"}],
         "markedText": "XXX",
         "runs": [[{"text": "确认", "color": "#191919"}, {"text": "XXX", "color": "#ff0000"}]],
-        "note": "",                  # reserved for Word/PDF comments
-        "author": "",                # reserved for Word/PDF comments
-        "commentGroup": None,        # reserved: duplicate-comment consolidation (comments only)
-        "commentCount": 1,           # reserved: duplicate-comment consolidation (comments only)
+        "note": "",                  # Word/PDF comment body
+        "author": "",                # Word/PDF comment author
+        "commentDate": "",           # Word/PDF comment timestamp
+        "anchorText": "",            # text the comment is anchored to
+        "commentGroup": None,        # duplicate-comment consolidation (comments only)
+        "commentCount": 1,           # duplicate-comment consolidation (comments only)
     }
+
+Duplicate text screening applies ONLY to comment bodies; diagram/shape text is never
+deduplicated. Grouping is done across the selected files by
+``group_duplicate_comments(records)``.
 """
 from __future__ import annotations
 
@@ -321,6 +327,8 @@ def load_eddx(path: Path) -> dict:
                 "runs": [b["paragraphs"] for b in s["blocks"]],
                 "note": "",
                 "author": "",
+                "commentDate": "",
+                "anchorText": "",
                 "commentGroup": None,
                 "commentCount": 1,
             })
@@ -338,11 +346,48 @@ def load_eddx(path: Path) -> dict:
     }
 
 
+def group_duplicate_comments(records: list[dict]) -> None:
+    """Consolidate identical comment bodies across the selected files (comments only).
+
+    Mutates records in place: sets ``commentGroup`` (1-based group id, only for
+    groups with >1 occurrence), ``commentCount`` and ``commentFiles``. Non-comment
+    records are reset and never receive a group.
+    """
+    for r in records:
+        r["commentGroup"] = None
+        r["commentCount"] = 1
+        r.pop("commentFiles", None)
+
+    norm = lambda text: re.sub(r"\s+", "", text or "").lower()
+    groups: dict[str, list[dict]] = {}
+    for r in records:
+        if r.get("locatorType") != "comment":
+            continue
+        key = norm(r.get("note", ""))
+        if key:
+            groups.setdefault(key, []).append(r)
+
+    gid = 0
+    for members in groups.values():
+        if len(members) <= 1:
+            continue
+        gid += 1
+        files = sorted({m["file"] for m in members})
+        for m in members:
+            m["commentGroup"] = gid
+            m["commentCount"] = len(members)
+            m["commentFiles"] = files
+
+
 def extract_file(path: Path) -> dict:
-    """Dispatcher: currently .eddx only; docx/pdf extractors plug in here later."""
+    """Dispatcher: .eddx and .docx are supported; .pdf plugs in here later."""
     ext = path.suffix.lower()
     if ext == ".eddx":
         return load_eddx(path)
+    if ext == ".docx":
+        from .docx_extract import load_docx
+
+        return load_docx(path)
     return {
         "type": ext.lstrip("."),
         "file": path.name,
