@@ -13,6 +13,8 @@ const state = {
   autoScale: 1,
   compare: null,
   compareFilter: 'all',
+  diff: null,
+  diffFilter: 'all',
   revMode: 'markup',
   similarLevel: 'standard',
   dispositions: {},
@@ -39,6 +41,9 @@ function inlineApi(path) {
   if (p === '/api/compare') {
     if (data.compare) return Promise.resolve(data.compare);
     return Promise.reject(new Error('该离线快照未包含文档对比数据（导出时需勾选至少两份 Word 文档）'));
+  }
+  if (p === '/api/diff') {
+    return Promise.reject(new Error('离线快照不支持文本对比，请使用本地工作台服务'));
   }
   return Promise.reject(new Error('离线快照不支持该操作，请使用本地工作台服务'));
 }
@@ -847,6 +852,130 @@ function closeCompare() {
   if (modal) modal.hidden = true;
 }
 
+/* ---------- text diff ---------- */
+const DIFF_FILTERS = {
+  all: () => true,
+  changed: (row) => row.kind === 'changed',
+  added: (row) => row.kind === 'added',
+  removed: (row) => row.kind === 'removed',
+};
+
+async function openDiff() {
+  const names = docxSelectedNames();
+  if (names.length < 2) { toast('请至少勾选两份 Word（.docx）文档：第一份为原稿，第二份为修订稿'); return; }
+  try {
+    const data = await api('/api/diff?' + qsFiles(names));
+    state.diff = data;
+    state.diffFilter = 'all';
+    document.querySelectorAll('#diffFilters .chip').forEach(c => c.classList.toggle('active', c.dataset.dfilter === 'all'));
+    renderDiff();
+    const modal = $('#diffModal');
+    if (modal) modal.hidden = false;
+  } catch (e) {
+    toast('加载文本对比失败：' + e.message);
+  }
+}
+
+function closeDiff() {
+  const modal = $('#diffModal');
+  if (modal) modal.hidden = true;
+}
+
+function renderDiff() {
+  const data = state.diff;
+  if (!data) return;
+  const st = data.stats || {};
+  const subtitle = $('#diffSubtitle');
+  if (subtitle) subtitle.textContent = `· 原稿：${data.original} → 修订稿：${data.revision}`;
+  const statsBox = $('#diffStats');
+  if (statsBox) {
+    statsBox.innerHTML = '';
+    [['有改动', st.changedRows || 0], ['新增段', st.addedRows || 0], ['删除段', st.removedRows || 0], ['新增字符', st.insertChars || 0], ['删除字符', st.deleteChars || 0]].forEach(([label, val]) => {
+      const span = document.createElement('span');
+      span.appendChild(document.createTextNode(label + ' '));
+      const b = document.createElement('b');
+      b.textContent = String(val);
+      span.appendChild(b);
+      statsBox.appendChild(span);
+    });
+  }
+  renderDiffRows();
+}
+
+function renderDiffRows() {
+  const data = state.diff;
+  const body = $('#diffBody');
+  if (!data || !body) return;
+  body.innerHTML = '';
+  const rows = (data.rows || []).filter(DIFF_FILTERS[state.diffFilter] || DIFF_FILTERS.all);
+  if (!rows.length) {
+    const div = document.createElement('div');
+    div.className = 'empty';
+    div.textContent = '当前筛选下没有差异';
+    body.appendChild(div);
+    return;
+  }
+  const list = document.createElement('div');
+  list.className = 'diff-list';
+  rows.forEach((row, idx) => {
+    const item = document.createElement('div');
+    item.className = 'diff-item diff-' + row.kind;
+
+    if (row.kind === 'same') {
+      const p = document.createElement('p');
+      p.className = 'diff-same-text';
+      p.textContent = row.orig;
+      item.appendChild(p);
+      list.appendChild(item);
+      return;
+    }
+
+    const num = document.createElement('span');
+    num.className = 'diff-num';
+    num.textContent = String(idx + 1);
+    item.appendChild(num);
+
+    const badge = document.createElement('span');
+    badge.className = 'diff-badge diff-badge-' + row.kind;
+    badge.textContent = { changed: '改动', added: '新增', removed: '删除' }[row.kind] || row.kind;
+    item.appendChild(badge);
+
+    if (row.kind === 'added') {
+      const p = document.createElement('p');
+      p.className = 'diff-line diff-ins';
+      row.segments.forEach((s) => {
+        const span = document.createElement('span');
+        span.className = 'diff-ins';
+        span.textContent = s.text;
+        p.appendChild(span);
+      });
+      item.appendChild(p);
+    } else if (row.kind === 'removed') {
+      const p = document.createElement('p');
+      p.className = 'diff-line diff-del';
+      row.segments.forEach((s) => {
+        const span = document.createElement('span');
+        span.className = 'diff-del';
+        span.textContent = s.text;
+        p.appendChild(span);
+      });
+      item.appendChild(p);
+    } else {
+      const p = document.createElement('p');
+      p.className = 'diff-line';
+      row.segments.forEach((s) => {
+        const span = document.createElement('span');
+        span.className = 'diff-' + s.op;
+        span.textContent = s.text;
+        p.appendChild(span);
+      });
+      item.appendChild(p);
+    }
+    list.appendChild(item);
+  });
+  body.appendChild(list);
+}
+
 function renderCompare() {
   const data = state.compare;
   if (!data) return;
@@ -1221,6 +1350,22 @@ function bindEvents() {
   if (btnCompare) btnCompare.addEventListener('click', openCompare);
   const btnCompareClose = $('#btnCompareClose');
   if (btnCompareClose) btnCompareClose.addEventListener('click', closeCompare);
+  const btnDiff = $('#btnDiff');
+  if (btnDiff) btnDiff.addEventListener('click', openDiff);
+  const btnDiffClose = $('#btnDiffClose');
+  if (btnDiffClose) btnDiffClose.addEventListener('click', closeDiff);
+  const diffModal = $('#diffModal');
+  if (diffModal) {
+    diffModal.addEventListener('click', (ev) => { if (ev.target === diffModal) closeDiff(); });
+  }
+  document.querySelectorAll('#diffFilters .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#diffFilters .chip').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      state.diffFilter = chip.dataset.dfilter;
+      renderDiffRows();
+    });
+  });
   const compareModal = $('#compareModal');
   if (compareModal) {
     compareModal.addEventListener('click', (ev) => { if (ev.target === compareModal) closeCompare(); });
@@ -1236,6 +1381,8 @@ function bindEvents() {
   document.addEventListener('keydown', (ev) => {
     const modal = $('#compareModal');
     if (ev.key === 'Escape' && modal && !modal.hidden) closeCompare();
+    const dmodal = $('#diffModal');
+    if (ev.key === 'Escape' && dmodal && !dmodal.hidden) closeDiff();
   });
 
   $('#zoomIn').addEventListener('click', () => { state.zoom = Math.min(2.4, state.zoom * 1.15); if (state.active) renderPreview(state.active); });
@@ -1261,6 +1408,8 @@ async function boot() {
     if (br) br.hidden = true;
     const bb = $('#btnBrief');
     if (bb) bb.hidden = true;
+    const bd = $('#btnDiff');
+    if (bd) bd.hidden = true;
     const rt = document.querySelector('.redact-toggle');
     if (rt) rt.hidden = true;
     const slb = $('#similarLevelBox');
@@ -1303,6 +1452,9 @@ async function boot() {
   }
   if (params.get('compare') === '1' || params.get('compare') === 'true') {
     await openCompare();
+  }
+  if (params.get('diff') === '1' || params.get('diff') === 'true') {
+    await openDiff();
   }
 }
 

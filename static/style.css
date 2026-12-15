@@ -335,6 +335,35 @@ button { font-family: inherit; cursor: pointer; }
 .cmp-anno-revision { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
 .cmp-anno-dup { margin-left: 6px; font-size: 11px; color: #b45309; font-weight: 700; }
 
+/* text diff modal */
+.diff-modal {
+  width: min(900px, 94vw); height: min(820px, 92vh);
+  background: var(--panel); border-radius: 14px; box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.diff-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px 18px 20px; }
+.diff-list { display: flex; flex-direction: column; gap: 8px; }
+.diff-item {
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  display: flex; align-items: flex-start; gap: 10px; background: var(--panel);
+}
+.diff-item.diff-added { border-left: 3px solid #22c55e; background: #f0fdf4; }
+.diff-item.diff-removed { border-left: 3px solid #ef4444; background: #fef2f2; }
+.diff-item.diff-changed { border-left: 3px solid #f59e0b; background: #fffbeb; }
+.diff-num { color: var(--muted); font-size: 11px; min-width: 22px; text-align: right; font-variant-numeric: tabular-nums; }
+.diff-badge { flex: 0 0 auto; border-radius: 5px; padding: 0 7px; font-size: 11px; border: 1px solid; white-space: nowrap; }
+.diff-badge-added { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.diff-badge-removed { background: #fee2e2; border-color: #fecaca; color: #b91c1c; }
+.diff-badge-changed { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.diff-line {
+  margin: 0; white-space: pre-wrap; word-break: break-word; line-height: 1.8; font-size: 13px;
+  font-family: "SimSun", "Songti SC", "Microsoft YaHei", serif; color: var(--text); flex: 1 1 auto;
+}
+.diff-same-text { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.diff-ins { background: #d1fae5; color: #065f46; border-radius: 2px; }
+.diff-del { background: #fee2e2; color: #991b1b; border-radius: 2px; text-decoration: line-through; }
+.diff-equal { color: var(--text); }
+
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(20px);
   background: #111827; color: #fff; padding: 9px 18px; border-radius: 999px; font-size: 12.5px;

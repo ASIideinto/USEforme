@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from reviewhub.brief import build_brief, render_brief_html
 from reviewhub.compare import build_compare
+from reviewhub.diff import build_diff
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import (
     SIMILAR_LEVELS,
@@ -330,6 +331,20 @@ async def api_response(request: Request):
     if not comments:
         raise HTTPException(status_code=400, detail="没有可答复的批注，请先选择含批注的文件")
     return build_response(records, dispositions=body.get("dispositions"))
+
+
+@app.get("/api/diff")
+def api_diff(files: list[str] | None = Query(default=None)):
+    """Text diff between two versions of the same Word document.
+
+    The first selected docx is the original, the second the revision. Returns
+    aligned paragraphs with character-level add/remove/change segments.
+    """
+    results, _records = _collect(files)
+    try:
+        return build_diff(results)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/link")

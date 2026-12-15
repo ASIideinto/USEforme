@@ -133,6 +133,22 @@ class CompareCase(ApiTestCase):
         self.assertEqual(len(body["files"]), 2)
 
 
+class DiffCase(ApiTestCase):
+    def test_diff_requires_two_docx(self):
+        r = self.client.get("/api/diff", params=[("files", "c.eddx"), ("files", "d.pdf")])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Word", r.json()["detail"])
+
+    def test_diff_two_docx(self):
+        r = self.client.get("/api/diff?" + self._qs(["a.docx", "b.docx"]))
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertIn("rows", body)
+        self.assertIn("stats", body)
+        self.assertEqual(body["original"], "a.docx")
+        self.assertEqual(body["revision"], "b.docx")
+
+
 class ExportCase(ApiTestCase):
     def test_export_excel(self):
         r = self.client.get("/api/export?" + self._qs(["a.docx", "b.docx"]))
