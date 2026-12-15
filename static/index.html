@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>审阅文本汇总工作台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">审</div>
+      <div>
+        <h1>审阅文本汇总工作台</h1>
+        <p>eddx 标红 / 分类抽取 · Word / PDF 批注接口预留</p>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btnUpload" class="btn ghost">＋ 上传文件</button>
+      <input type="file" id="fileInput" multiple accept=".eddx,.docx,.pdf" hidden>
+      <button id="btnExport" class="btn primary">导出 Excel</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel files-panel">
+      <div class="panel-head"><span>文件</span><span id="fileCount" class="muted"></span></div>
+      <div id="fileList" class="file-list"></div>
+      <div class="hint">支持 eddx / docx / pdf。docx、pdf 的批注抽取将在后续接入，当前先支持 eddx。</div>
+    </aside>
+
+    <section class="panel preview-panel">
+      <div class="panel-head">
+        <span id="previewTitle">预览</span>
+        <div class="zoom-controls" id="zoomControls">
+          <button id="zoomOut" class="icon-btn" title="缩小">－</button>
+          <span id="zoomLabel">100%</span>
+          <button id="zoomIn" class="icon-btn" title="放大">＋</button>
+          <button id="zoomFit" class="mini-btn">适应宽度</button>
+        </div>
+      </div>
+      <div id="previewWrap" class="preview-wrap">
+        <div id="previewEmpty" class="empty">选择左侧文件查看预览</div>
+      </div>
+    </section>
+
+    <aside class="panel records-panel">
+      <div class="panel-head"><span>抽取明细</span><span id="recordCount" class="muted"></span></div>
+      <div class="filters">
+        <button class="chip active" data-filter="all">全部</button>
+        <button class="chip" data-filter="red">含标红</button>
+        <button class="chip" data-filter="note">备注信息</button>
+        <input id="searchInput" placeholder="搜索文本 / 形状ID / 分类">
+      </div>
+      <div id="recordList" class="record-list"></div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

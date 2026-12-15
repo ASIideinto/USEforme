@@ -1,5 +1,6 @@
 # Local sample inputs and generated outputs (may contain confidential review data)
 samples/
+uploads/
 output/
 
 # Python

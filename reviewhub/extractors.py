@@ -1,0 +1,370 @@
+"""Document extractors.
+
+Unified record model (one row in the Excel export):
+
+    {
+        "key": "file::page:shape_id",
+        "file": "a.eddx",
+        "page": 1,
+        "locator": "126",            # shape id for eddx, paragraph/comment id later
+        "locatorType": "shape",
+        "shapeType": "Shape",
+        "category": "手动操作",
+        "fill": "#ffc0be",
+        "line": "#101843",
+        "x": 663.0, "y": 859.9, "w": 242.6, "h": 56.6,
+        "text": "确认XXX信号出现；",
+        "marked": [{"text": "XXX", "color": "#ff0000"}],
+        "markedText": "XXX",
+        "runs": [[{"text": "确认", "color": "#191919"}, {"text": "XXX", "color": "#ff0000"}]],
+        "note": "",                  # reserved for Word/PDF comments
+        "author": "",                # reserved for Word/PDF comments
+        "duplicateGroup": None,
+        "duplicateCount": 1,
+    }
+"""
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from collections import Counter, defaultdict
+from pathlib import Path
+
+# Fallback mapping: fill colour (RGB) -> category, derived from the sample's legend.
+# A legend inside the file always takes precedence over this table.
+DEFAULT_LEGEND = {
+    ("#ffff00", ""): "前提条件确认",
+    ("#92d050", ""): "自动动作",
+    ("#ffffff", "#00b0f0"): "启动过程中小阶段名称",
+    ("#ffc0be", ""): "手动操作",
+    ("#7ba9e1", ""): "待确定状态或参数",
+    ("#fe9d17", ""): "备注信息",
+    ("#b0bffe", ""): "主要阶段名称",
+}
+
+LEGEND_CATEGORY_FIELD = "category"
+
+
+def normalize_color(value: str | None) -> str | None:
+    """Normalize '#AARRGGBB' / '#RRGGBB' / 'RRGGBB' to '#rrggbb'."""
+    if not value:
+        return None
+    v = value.strip().lstrip("#").lower()
+    if re.fullmatch(r"[0-9a-f]{8}", v):
+        v = v[2:]
+    if re.fullmatch(r"[0-9a-f]{6}", v):
+        return "#" + v
+    return None
+
+
+def is_red(color: str | None) -> bool:
+    """Loose red detection: clearly red hue, e.g. #ff0000, #c00000, #e03030."""
+    c = normalize_color(color)
+    if not c:
+        return False
+    r, g, b = int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+    return r >= 120 and r - g >= 60 and r - b >= 60 and g <= 110 and b <= 110
+
+
+def _text_value(elem: ET.Element | None) -> float | None:
+    if elem is None:
+        return None
+    v = elem.get("V")
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
+
+def _shape_bbox(shape: ET.Element, s_type: str) -> dict:
+    if s_type == "ConnectLine":
+        cp = shape.find("ConPoints")
+        if cp is not None:
+            bx, by = _text_value(cp.find("BeginX")), _text_value(cp.find("BeginY"))
+            ex, ey = _text_value(cp.find("EndX")), _text_value(cp.find("EndY"))
+            if None not in (bx, by, ex, ey):
+                x, y = min(bx, ex), min(by, ey)
+                return {"x": x, "y": y, "w": abs(ex - bx), "h": abs(ey - by),
+                        "points": [[bx, by], [ex, ey]]}
+    tf = shape.find("Transform")
+    w = _text_value(tf.find("Width")) if tf is not None else None
+    h = _text_value(tf.find("Height")) if tf is not None else None
+    gx = _text_value(tf.find("GPinX")) if tf is not None else None
+    gy = _text_value(tf.find("GPinY")) if tf is not None else None
+    lx = _text_value(tf.find("LocPinX")) if tf is not None else None
+    ly = _text_value(tf.find("LocPinY")) if tf is not None else None
+    w = w or 0.0
+    h = h or 0.0
+    gx = gx or 0.0
+    gy = gy or 0.0
+    lx = lx if lx is not None else w / 2
+    ly = ly if ly is not None else h / 2
+    return {"x": gx - lx, "y": gy - ly, "w": w, "h": h}
+
+
+def _shape_style(shape: ET.Element) -> dict:
+    out = {"fill": None, "line": None, "lineWidth": 1.0, "hasLine": False}
+    sf = shape.find("ShapeFormat")
+    if sf is None:
+        return out
+    ff = sf.find("FillFormat")
+    if ff is not None and (ff.get("Type") or "").lower() not in ("none",):
+        c = ff.find("Color")
+        out["fill"] = normalize_color(c.get("V")) if c is not None else None
+    lf = sf.find("LineFormat")
+    if lf is not None:
+        lfs = lf.find("LineFill")
+        if lfs is not None:
+            c = lfs.find("Color")
+            if c is not None:
+                out["line"] = normalize_color(c.get("V"))
+                out["hasLine"] = True
+        lw = _text_value(lf.find("LineWeight"))
+        if lw:
+            out["lineWidth"] = lw
+    return out
+
+
+def _parse_text_blocks(shape: ET.Element) -> list[dict]:
+    """Return [{paragraphs: [[{text,color,size,family,bold}...]...]}] per TextBlock."""
+    blocks = []
+    for tb in shape.findall("./Texts/Text/TextBlock"):
+        default_color = normalize_color(tb.find("Color").get("V")) if tb.find("Color") is not None else None
+        chars: dict[str, dict] = {}
+        for ch in tb.findall("Character"):
+            chars[ch.get("IX") or "0"] = {
+                "color": normalize_color(ch.get("Color")) or default_color,
+                "size": float(ch.get("Size")) if ch.get("Size") else None,
+                "family": ch.get("Family"),
+                "bold": ch.get("Style") == "1",
+            }
+        paragraphs = []
+        for pp in tb.findall("./Text/pp"):
+            runs = []
+            for tp in pp.findall("tp"):
+                text = "".join(tp.itertext())
+                if not text:
+                    continue
+                style = chars.get(tp.get("CX") or "0", {})
+                runs.append({
+                    "text": text,
+                    "color": style.get("color") or default_color or "#191919",
+                    "size": style.get("size"),
+                    "family": style.get("family"),
+                    "bold": bool(style.get("bold")),
+                })
+            paragraphs.append(runs)
+        if paragraphs:
+            blocks.append({"paragraphs": paragraphs})
+    return blocks
+
+
+def _plain_text(blocks: list[dict]) -> str:
+    lines = []
+    for block in blocks:
+        for para in block["paragraphs"]:
+            line = "".join(r["text"] for r in para).strip()
+            if line:
+                lines.append(line)
+    return "\n".join(lines)
+
+
+def _detect_legend(shapes: list[dict]) -> tuple[dict[tuple[str, str], str], dict[str, str], set[str]]:
+    """Find legend labels (text starting with a colon) + the swatch on their left.
+
+    Returns (exact mapping keyed by (fill, line), fill-only fallback mapping, excluded ids).
+    Fill-only fallback is used when a shape keeps the fill colour but uses a different
+    border colour than the legend swatch (e.g. precondition boxes with a black border).
+    White fills are excluded from the fallback because their border colour carries meaning.
+    """
+    mapping: dict[tuple[str, str], str] = {}
+    excluded: set[str] = set()
+    labels = [s for s in shapes if s["text"].strip().startswith(("：", ":"))]
+    swatches = [s for s in shapes if not s["text"].strip() and s["fill"]]
+    for label in labels:
+        name = label["text"].strip().lstrip("：:").strip()
+        if not name:
+            continue
+        lcy = label["y"] + label["h"] / 2
+        best = None
+        for sw in swatches:
+            if sw["id"] in excluded:
+                continue
+            scy = sw["y"] + sw["h"] / 2
+            if abs(scy - lcy) > 18:
+                continue
+            gap = label["x"] - (sw["x"] + sw["w"])
+            if -30 <= gap <= 80:
+                dist = abs(gap) + abs(scy - lcy)
+                if best is None or dist < best[0]:
+                    best = (dist, sw)
+        if best is not None:
+            sw = best[1]
+            mapping[(sw["fill"], sw["line"] or "")] = name
+            excluded.add(sw["id"])
+            excluded.add(label["id"])
+    # Legend title shapes are noise for extraction
+    for s in shapes:
+        if "图例" in s["text"]:
+            excluded.add(s["id"])
+
+    fill_map: dict[str, str] = {}
+    fill_conflict: set[str] = set()
+    for (fill, _line), name in mapping.items():
+        if not fill or fill == "#ffffff":
+            continue
+        if fill in fill_map and fill_map[fill] != name:
+            fill_conflict.add(fill)
+        fill_map[fill] = name
+    for fill in fill_conflict:
+        fill_map.pop(fill, None)
+    return mapping, fill_map, excluded
+
+
+def _shape_to_dict(shape: ET.Element) -> dict:
+    s_type = shape.get("Type") or "Shape"
+    bbox = _shape_bbox(shape, s_type)
+    style = _shape_style(shape)
+    blocks = _parse_text_blocks(shape)
+    item = {
+        "id": shape.get("ID") or "",
+        "type": s_type,
+        "name": shape.get("Name") or shape.get("NameU") or "",
+        "x": round(bbox["x"], 2), "y": round(bbox["y"], 2),
+        "w": round(bbox["w"], 2), "h": round(bbox["h"], 2),
+        "fill": style["fill"],
+        "line": style["line"],
+        "lineWidth": style["lineWidth"],
+        "hasLine": style["hasLine"],
+        "blocks": blocks,
+        "text": _plain_text(blocks),
+        "category": "",
+        "kind": "connector" if s_type == "ConnectLine" else "shape",
+    }
+    if "points" in bbox:
+        item["points"] = [[round(p[0], 2), round(p[1], 2)] for p in bbox["points"]]
+    return item
+
+
+def load_eddx(path: Path) -> dict:
+    """Parse an .eddx file into pages/shapes plus extracted records."""
+    pages = []
+    doc_xml = None
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        page_names = sorted(
+            (n for n in names if re.fullmatch(r"pages/page\d+\.xml", n)),
+            key=lambda n: int(re.search(r"(\d+)", n).group(1)),
+        )
+        for pname in page_names:
+            page_no = int(re.search(r"(\d+)", pname).group(1))
+            root = ET.fromstring(z.read(pname))
+            shapes = [_shape_to_dict(s) for s in root.findall("Shape")]
+            pages.append({"page": page_no, "shapes": shapes})
+        if "document.xml" in names:
+            doc_xml = z.read("document.xml").decode("utf-8", "replace")
+
+    page_count = 1
+    if doc_xml:
+        m = re.search(r"<Pages V=\"(\d+)\"", doc_xml)
+        if m:
+            page_count = int(m.group(1))
+
+    all_records: list[dict] = []
+    legend_info = {}
+    for pg in pages:
+        shapes = pg["shapes"]
+        mapping, fill_map, excluded = _detect_legend(shapes)
+        source = "file legend" if mapping else "built-in default"
+        if not mapping:
+            mapping = DEFAULT_LEGEND
+            fill_map = {k[0]: v for k, v in DEFAULT_LEGEND.items() if k[0] != "#ffffff"}
+        legend_info[str(pg["page"])] = {
+            "source": source,
+            "categories": {f"{k[0]}|{k[1]}": v for k, v in mapping.items()},
+        }
+        for s in shapes:
+            key_colors = (s["fill"] or "", s["line"] or "")
+            cat = mapping.get(key_colors, "")
+            if not cat and s["fill"]:
+                cat = mapping.get((s["fill"], "")) or fill_map.get(s["fill"], "")
+            s["category"] = cat
+            s["isLegend"] = s["id"] in excluded
+            if s["id"] in excluded:
+                continue
+            marked = []
+            for block in s["blocks"]:
+                for para in block["paragraphs"]:
+                    for run in para:
+                        if run["text"].strip() and is_red(run["color"]):
+                            marked.append({"text": run["text"], "color": run["color"]})
+            if not s["text"].strip() and not marked and s["kind"] != "connector":
+                continue
+            if s["kind"] == "connector" and not s["text"].strip():
+                continue
+            all_records.append({
+                "file": path.name,
+                "page": pg["page"],
+                "locator": s["id"],
+                "locatorType": "shape",
+                "shapeType": s["type"],
+                "category": s["category"] or ("连接线" if s["kind"] == "connector" else "未分类"),
+                "fill": s["fill"],
+                "line": s["line"],
+                "x": s["x"], "y": s["y"], "w": s["w"], "h": s["h"],
+                "text": s["text"],
+                "marked": marked,
+                "markedText": " | ".join(m["text"].strip() for m in marked),
+                "markedColors": sorted({m["color"] for m in marked}),
+                "runs": [b["paragraphs"] for b in s["blocks"]],
+                "note": "",
+                "author": "",
+                "duplicateGroup": None,
+                "duplicateCount": 1,
+            })
+
+    # Duplicate text detection (within one file)
+    norm = lambda t: re.sub(r"\s+", "", t or "")
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for r in all_records:
+        if norm(r["text"]):
+            groups[(r["page"], norm(r["text"]))].append(r)
+    dup_no = 0
+    for members in groups.values():
+        if len(members) > 1:
+            dup_no += 1
+            for m in members:
+                m["duplicateGroup"] = dup_no
+                m["duplicateCount"] = len(members)
+
+    for r in all_records:
+        r["key"] = f"{r['file']}::{r['page']}:{r['locator']}"
+
+    return {
+        "type": "eddx",
+        "file": path.name,
+        "pageCount": page_count,
+        "legend": legend_info,
+        "pages": pages,
+        "records": all_records,
+    }
+
+
+def extract_file(path: Path) -> dict:
+    """Dispatcher: currently .eddx only; docx/pdf extractors plug in here later."""
+    ext = path.suffix.lower()
+    if ext == ".eddx":
+        return load_eddx(path)
+    return {
+        "type": ext.lstrip("."),
+        "file": path.name,
+        "pageCount": 0,
+        "legend": {},
+        "pages": [],
+        "records": [],
+        "unsupported": True,
+        "message": f"{ext} 解析器将在后续版本接入（批注抽取接口已预留）",
+    }

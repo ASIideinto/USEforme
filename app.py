@@ -1,0 +1,204 @@
+"""审阅文本汇总工作台：本地 Web 服务。
+
+启动：python app.py  → 浏览器打开 http://127.0.0.1:8000
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import time
+from pathlib import Path
+from typing import Iterable
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from reviewhub.excel_export import save_workbook
+from reviewhub.extractors import extract_file
+
+BASE_DIR = Path(__file__).resolve().parent
+SAMPLES_DIR = BASE_DIR / "samples" / "real"
+UPLOADS_DIR = BASE_DIR / "uploads"
+OUTPUT_DIR = BASE_DIR / "output"
+STATIC_DIR = BASE_DIR / "static"
+
+ALLOWED_EXTS = {".eddx", ".docx", ".pdf"}
+
+app = FastAPI(title="审阅文本汇总工作台")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+_cache: dict[tuple[str, int, int], dict] = {}
+
+
+def _find_file(name: str) -> Path | None:
+    safe = Path(name).name
+    for folder in (UPLOADS_DIR, SAMPLES_DIR):
+        p = folder / safe
+        if p.is_file() and p.suffix.lower() in ALLOWED_EXTS:
+            return p
+    return None
+
+
+def _list_files() -> list[dict]:
+    items: dict[str, dict] = {}
+    for source, folder in (("samples", SAMPLES_DIR), ("uploads", UPLOADS_DIR)):
+        if not folder.is_dir():
+            continue
+        for p in sorted(folder.iterdir()):
+            if p.is_file() and p.suffix.lower() in ALLOWED_EXTS:
+                # uploads override a same-named file under samples/
+                items[p.name] = {
+                    "name": p.name,
+                    "ext": p.suffix.lower(),
+                    "size": p.stat().st_size,
+                    "mtime": int(p.stat().st_mtime),
+                    "source": source,
+                    "path": str(p),
+                }
+    return sorted(items.values(), key=lambda x: (x["source"] != "samples", x["name"]))
+
+
+def _extract(name: str) -> dict:
+    path = _find_file(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"文件不存在或格式不支持: {name}")
+    st = path.stat()
+    ck = (str(path), st.st_mtime_ns, st.st_size)
+    if ck not in _cache:
+        _cache[ck] = extract_file(path)
+    return _cache[ck]
+
+
+def _resolve_names(files: Iterable[str] | None) -> list[str]:
+    available = [f["name"] for f in _list_files()]
+    if not files:
+        return available
+    wanted = []
+    for f in files:
+        if f in available and f not in wanted:
+            wanted.append(f)
+    return wanted
+
+
+def _collect(files: Iterable[str] | None) -> tuple[list[dict], list[dict]]:
+    names = _resolve_names(files)
+    results = [_extract(n) for n in names]
+    records = []
+    for res in results:
+        records.extend(res.get("records", []))
+    return results, records
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/view")
+def view():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/api/files")
+def api_files():
+    return {"files": _list_files()}
+
+
+@app.post("/api/upload")
+async def api_upload(files: list[UploadFile] = File(...)):
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    saved, skipped = [], []
+    for up in files:
+        name = Path(up.filename or "").name
+        name = re.sub(r'[\\/:*?"<>|]', "_", name).strip()
+        ext = Path(name).suffix.lower()
+        if not name or ext not in ALLOWED_EXTS:
+            skipped.append(up.filename or "")
+            continue
+        target = UPLOADS_DIR / name
+        data = await up.read()
+        target.write_bytes(data)
+        # drop stale cache entries for this path
+        for k in [k for k in _cache if k[0] == str(target)]:
+            _cache.pop(k, None)
+        saved.append(name)
+    return {"saved": saved, "skipped": skipped}
+
+
+@app.get("/api/extract")
+def api_extract(files: list[str] | None = Query(default=None)):
+    results, records = _collect(files)
+    file_summaries = []
+    for res in results:
+        file_summaries.append({
+            "name": res["file"],
+            "type": res.get("type"),
+            "supported": not res.get("unsupported", False),
+            "message": res.get("message", ""),
+            "pageCount": res.get("pageCount", 0),
+            "legend": res.get("legend", {}),
+            "recordCount": len(res.get("records", [])),
+            "markedCount": sum(1 for r in res.get("records", []) if r.get("marked")),
+        })
+    return {"files": file_summaries, "records": records}
+
+
+@app.get("/api/preview")
+def api_preview(file: str = Query(...)):
+    res = _extract(file)
+    return {
+        "name": res["file"],
+        "type": res.get("type"),
+        "supported": not res.get("unsupported", False),
+        "message": res.get("message", ""),
+        "pageCount": res.get("pageCount", 0),
+        "legend": res.get("legend", {}),
+        "pages": res.get("pages", []),
+    }
+
+
+@app.get("/api/export")
+def api_export(request: Request, files: list[str] | None = Query(default=None)):
+    results, records = _collect(files)
+    if not records:
+        raise HTTPException(status_code=400, detail="没有可导出的条目，请先选择包含内容的文件")
+    local_paths = {}
+    for res in results:
+        p = _find_file(res["file"])
+        if p is not None:
+            local_paths[res["file"]] = str(p)
+    base_url = str(request.base_url).rstrip("/")
+    out_path = save_workbook(records, base_url, local_paths, OUTPUT_DIR)
+    return FileResponse(
+        out_path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=out_path.name,
+    )
+
+
+@app.get("/api/link")
+def api_link(file: str, shape: str = "", page: int = 1):
+    """Hint endpoint: returns the canonical workbench URL (handy for copy/paste)."""
+    return {"url": f"/view?file={quote(file)}&page={page}&shape={quote(shape)}"}
+
+
+def main():
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="审阅文本汇总工作台")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args()
+    print(f"审阅文本汇总工作台: http://{args.host}:{args.port}")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

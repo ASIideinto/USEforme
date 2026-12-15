@@ -1,0 +1,504 @@
+/* 审阅文本汇总工作台 - 前端逻辑 */
+const state = {
+  files: [],
+  selected: new Set(),
+  active: null,
+  summaries: {},
+  records: [],
+  filter: 'all',
+  search: '',
+  selectedKey: null,
+  previews: new Map(),
+  zoom: 1,
+  autoScale: 1,
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data.detail) msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+    } catch (_) {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function normalizeHex(value) {
+  if (!value) return null;
+  let v = String(value).trim().replace(/^#/, '').toLowerCase();
+  if (/^[0-9a-f]{8}$/.test(v)) v = v.slice(2);
+  return /^[0-9a-f]{6}$/.test(v) ? '#' + v : null;
+}
+
+function isRed(value) {
+  const c = normalizeHex(value);
+  if (!c) return false;
+  const r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16);
+  return r >= 120 && r - g >= 60 && r - b >= 60 && g <= 110 && b <= 110;
+}
+
+/* ---------- files ---------- */
+async function loadFiles() {
+  const data = await api('/api/files');
+  state.files = data.files || [];
+}
+
+function fmtSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function renderFiles() {
+  const box = $('#fileList');
+  box.innerHTML = '';
+  $('#fileCount').textContent = `${state.files.length} 个文件`;
+  if (!state.files.length) {
+    box.innerHTML = '<div class="empty" style="padding:24px 8px">暂无文件，点击右上角上传</div>';
+    return;
+  }
+  for (const f of state.files) {
+    const item = document.createElement('div');
+    item.className = 'file-item' + (f.name === state.active ? ' active' : '');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = state.selected.has(f.name);
+    cb.addEventListener('click', (ev) => ev.stopPropagation());
+    cb.addEventListener('change', async () => {
+      if (cb.checked) state.selected.add(f.name); else state.selected.delete(f.name);
+      await refreshAll();
+    });
+    const meta = document.createElement('div');
+    meta.className = 'file-meta';
+    const name = document.createElement('div');
+    name.className = 'file-name';
+    const badge = document.createElement('span');
+    badge.className = 'ext-badge ' + f.ext.replace('.', '');
+    badge.textContent = f.ext.replace('.', '');
+    name.appendChild(badge);
+    name.appendChild(document.createTextNode(f.name));
+    const sub = document.createElement('div');
+    sub.className = 'file-sub';
+    const sum = state.summaries[f.name];
+    sub.textContent = sum
+      ? (sum.supported ? `${fmtSize(f.size)} · ${sum.recordCount} 条 · 标红 ${sum.markedCount}` : `${fmtSize(f.size)} · 待接入`)
+      : fmtSize(f.size);
+    meta.appendChild(name);
+    meta.appendChild(sub);
+    item.appendChild(cb);
+    item.appendChild(meta);
+    item.addEventListener('click', async () => {
+      if (!state.selected.has(f.name)) state.selected.add(f.name);
+      state.active = f.name;
+      await refreshAll();
+    });
+    box.appendChild(item);
+  }
+}
+
+/* ---------- extract ---------- */
+function selectedNames() {
+  return state.files.filter(f => state.selected.has(f.name)).map(f => f.name);
+}
+
+function qsFiles(names) {
+  const p = new URLSearchParams();
+  for (const n of names) p.append('files', n);
+  return p.toString();
+}
+
+async function refreshAll() {
+  const names = selectedNames();
+  let data;
+  if (!names.length) {
+    state.records = [];
+    state.summaries = {};
+  } else {
+    data = await api('/api/extract?' + qsFiles(names));
+    state.records = data.records || [];
+    state.summaries = {};
+    for (const s of data.files || []) state.summaries[s.name] = s;
+  }
+  if (!state.active || !state.files.some(f => f.name === state.active)) {
+    state.active = names[0] || (state.files[0] && state.files[0].name) || null;
+  }
+  renderFiles();
+  renderRecords();
+  if (state.active) await renderPreview(state.active);
+  else clearPreview('选择左侧文件查看预览');
+}
+
+/* ---------- preview ---------- */
+function clearPreview(text) {
+  const wrap = $('#previewWrap');
+  wrap.innerHTML = '';
+  const div = document.createElement('div');
+  div.className = 'empty';
+  div.textContent = text || '暂无可预览内容';
+  wrap.appendChild(div);
+  $('#previewTitle').textContent = '预览';
+}
+
+async function getPreview(name) {
+  if (!state.previews.has(name)) {
+    const p = api('/api/preview?file=' + encodeURIComponent(name));
+    state.previews.set(name, p);
+    try { state.previews.set(name, await p); } catch (e) { state.previews.delete(name); throw e; }
+  }
+  return await state.previews.get(name);
+}
+
+function renderPreview(name) {
+  return getPreview(name).then((pv) => {
+    const wrap = $('#previewWrap');
+    wrap.innerHTML = '';
+    const title = $('#previewTitle');
+    if (!pv.supported) {
+      const div = document.createElement('div');
+      div.className = 'empty';
+      div.textContent = pv.message || '该格式将在后续版本接入';
+      wrap.appendChild(div);
+      title.textContent = `${pv.name} · 待接入`;
+      return;
+    }
+    if (!pv.pages || !pv.pages.length) {
+      clearPreview('文件没有可预览的页面');
+      return;
+    }
+    title.textContent = `${pv.name} · 共 ${pv.pages.length} 页`;
+
+    // bbox over all pages to compute shared fit scale
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const pg of pv.pages) {
+      for (const s of pg.shapes) {
+        if (![s.x, s.y, s.w, s.h].every(Number.isFinite)) continue;
+        minX = Math.min(minX, s.x); minY = Math.min(minY, s.y);
+        maxX = Math.max(maxX, s.x + s.w); maxY = Math.max(maxY, s.y + s.h);
+      }
+    }
+    if (!Number.isFinite(minX)) { clearPreview('文件中没有可绘制的形状'); return; }
+    const pad = 30;
+    const pageW = maxX - minX + pad * 2;
+    const pageH = maxY - minY + pad * 2;
+    const availW = Math.max(320, wrap.clientWidth - 44);
+    const fit = Math.max(0.12, Math.min(1.6, Math.log10(1 + availW / pageW) > 0.7 ? 0.75 : availW / pageW));
+    state.autoScale = fit;
+    const scale = fit * state.zoom;
+    $('#zoomLabel').textContent = Math.round(scale * 100) + '%';
+
+    for (const pg of pv.pages) {
+      const canvas = document.createElement('div');
+      canvas.className = 'page-canvas';
+      canvas.dataset.page = String(pg.page);
+      canvas.style.width = Math.round(pageW * scale) + 'px';
+      canvas.style.height = Math.round(pageH * scale) + 'px';
+      canvas.style.marginBottom = '18px';
+
+      // connectors svg
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'connectors');
+      svg.setAttribute('width', Math.round(pageW * scale));
+      svg.setAttribute('height', Math.round(pageH * scale));
+      const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+      defs.innerHTML = '<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#101843"/></marker>';
+      svg.appendChild(defs);
+
+      const nodeFrag = document.createDocumentFragment();
+      for (const s of pg.shapes) {
+        if (s.kind === 'connector') {
+          if (s.points && s.points.length >= 2) {
+            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+            const [p1, p2] = s.points;
+            line.setAttribute('x1', (p1[0] - minX + pad) * scale);
+            line.setAttribute('y1', (p1[1] - minY + pad) * scale);
+            line.setAttribute('x2', (p2[0] - minX + pad) * scale);
+            line.setAttribute('y2', (p2[1] - minY + pad) * scale);
+            line.setAttribute('stroke', s.line || '#333');
+            line.setAttribute('stroke-width', Math.max(1, (s.lineWidth || 1) * scale * 0.75));
+            line.setAttribute('marker-end', 'url(#arrow)');
+            svg.appendChild(line);
+          }
+          continue;
+        }
+        const el = document.createElement('div');
+        el.className = 'node' + (s.type === 'TextBlock' ? ' textblock' : '');
+        el.dataset.shapeId = s.id;
+        el.dataset.page = String(pg.page);
+        el.style.left = ((s.x - minX + pad) * scale) + 'px';
+        el.style.top = ((s.y - minY + pad) * scale) + 'px';
+        el.style.width = Math.max(1, s.w * scale) + 'px';
+        el.style.height = Math.max(1, s.h * scale) + 'px';
+        if (s.fill) el.style.background = s.fill;
+        if (s.hasLine && s.line) el.style.border = `1px solid ${s.line}`;
+        if (s.type === 'Ellipse') el.style.borderRadius = '50%';
+        else if (s.type === 'Shape') el.style.borderRadius = Math.min(8, Math.max(2, s.h * scale * 0.14)) + 'px';
+        else if (s.type === 'TextBlock') el.style.borderRadius = '0';
+        else el.style.borderRadius = '4px';
+        el.style.padding = Math.max(2, 4 * scale) + 'px';
+        renderRunsInto(el, (s.blocks || []).map(b => b.paragraphs), { maxFont: 22 });
+
+        if (s.text || s.fill) {
+          el.addEventListener('click', () => onShapeClick(pg.page, s.id));
+        }
+        nodeFrag.appendChild(el);
+      }
+
+      canvas.appendChild(svg);
+      canvas.appendChild(nodeFrag);
+      wrap.appendChild(canvas);
+    }
+
+    // restore selected highlight
+    if (state.selectedKey) {
+      const rec = state.records.find(r => r.key === state.selectedKey);
+      if (rec && rec.file === name) markShapeSelected(rec, false);
+    }
+  }).catch((e) => {
+    clearPreview('预览加载失败：' + e.message);
+  });
+}
+
+function renderRunsInto(el, blocks, opts = {}) {
+  let maxSize = 0;
+  blocks.forEach((paras) => paras.forEach((para) => para.forEach((r) => {
+    maxSize = Math.max(maxSize, r.size || 10);
+  })));
+  if (maxSize > 0 && opts.maxFont) {
+    el.style.fontSize = Math.max(7, Math.min(opts.maxFont, maxSize * state.autoScale * state.zoom * 1.12)) + 'px';
+  }
+  for (const paras of blocks) {
+    for (const para of paras) {
+      const line = document.createElement('div');
+      line.className = 'para';
+      for (const run of para) {
+        const span = document.createElement('span');
+        span.textContent = run.text;
+        if (isRed(run.color)) {
+          span.className = 'red-run';
+        } else if (run.color) {
+          span.style.color = normalizeHex(run.color) || run.color;
+        }
+        if (run.bold) span.style.fontWeight = '700';
+        line.appendChild(span);
+      }
+      el.appendChild(line);
+    }
+  }
+}
+
+function onShapeClick(pageNo, shapeId) {
+  const rec = state.records.find(r => r.file === state.active && r.page === pageNo && String(r.locator) === String(shapeId));
+  if (rec) selectRecord(rec);
+}
+
+/* ---------- records ---------- */
+function filteredRecords() {
+  const kw = state.search.trim().toLowerCase();
+  return state.records.filter((r) => {
+    if (r.file !== state.active) return false;
+    if (state.filter === 'red' && !(r.marked && r.marked.length)) return false;
+    if (state.filter === 'note' && r.category !== '备注信息') return false;
+    if (kw) {
+      const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+}
+
+function renderRecords() {
+  const list = $('#recordList');
+  list.innerHTML = '';
+  const rows = filteredRecords();
+  const activeCount = state.records.filter(r => r.file === state.active).length;
+  $('#recordCount').textContent = `${rows.length} / ${activeCount} 条`;
+  if (!rows.length) {
+    const div = document.createElement('div');
+    div.className = 'empty';
+    div.style.padding = '24px 8px';
+    div.textContent = state.records.length ? '当前筛选下没有条目' : '选中包含内容的文件后，这里显示抽取明细';
+    list.appendChild(div);
+    return;
+  }
+  rows.forEach((r) => {
+    const card = document.createElement('div');
+    card.className = 'record-card' + (state.selectedKey === r.key ? ' active' : '');
+    card.dataset.key = r.key;
+
+    const top = document.createElement('div');
+    top.className = 'record-top';
+    const cat = document.createElement('span');
+    cat.className = 'badge cat-' + r.category;
+    cat.textContent = r.category;
+    top.appendChild(cat);
+    const id = document.createElement('span');
+    id.className = 'badge';
+    id.textContent = `#${r.locator}`;
+    top.appendChild(id);
+    if (r.duplicateCount > 1) {
+      const dup = document.createElement('span');
+      dup.className = 'badge';
+      dup.style.cssText = 'background:#fff7ed;border-color:#fed7aa;color:#b45309';
+      dup.textContent = `重复×${r.duplicateCount}`;
+      top.appendChild(dup);
+    }
+    const rid = document.createElement('span');
+    rid.className = 'rec-id';
+    rid.textContent = `第${r.page}页 · ${r.shapeType}`;
+    top.appendChild(rid);
+    card.appendChild(top);
+
+    const body = document.createElement('div');
+    body.className = 'rec-text';
+    renderRunsInto(body, r.runs || [], {});
+    card.appendChild(body);
+
+    if (r.markedText) {
+      const m = document.createElement('div');
+      m.className = 'rec-marked';
+      m.textContent = `标红：${r.markedText}`;
+      card.appendChild(m);
+    }
+    if (r.duplicateCount > 1) {
+      const d = document.createElement('div');
+      d.className = 'rec-dup';
+      d.textContent = `同一文件内相同文案出现 ${r.duplicateCount} 处（重复组 ${r.duplicateGroup}）`;
+      card.appendChild(d);
+    }
+    const f = document.createElement('div');
+    f.className = 'rec-file';
+    f.textContent = r.file;
+    card.appendChild(f);
+
+    card.addEventListener('click', () => selectRecord(r));
+    list.appendChild(card);
+  });
+}
+
+function markShapeSelected(rec, scroll) {
+  document.querySelectorAll('.node.selected').forEach(n => n.classList.remove('selected'));
+  const node = document.querySelector(`.page-canvas[data-page="${rec.page}"] .node[data-shape-id="${CSS.escape(String(rec.locator))}"]`);
+  if (node) {
+    node.classList.add('selected');
+    if (scroll !== false) node.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+  }
+}
+
+async function selectRecord(rec) {
+  state.selectedKey = rec.key;
+  document.querySelectorAll('.record-card').forEach(c => c.classList.toggle('active', c.dataset.key === rec.key));
+  const card = document.querySelector(`.record-card[data-key="${CSS.escape(rec.key)}"]`);
+  if (card) card.scrollIntoView({ block: 'nearest' });
+  if (state.active !== rec.file) {
+    if (state.selected.has(rec.file)) {
+      state.active = rec.file;
+      renderFiles();
+      renderRecords();
+      await renderPreview(rec.file);
+    }
+  }
+  markShapeSelected(rec, true);
+}
+
+/* ---------- events ---------- */
+function bindEvents() {
+  $('#btnUpload').addEventListener('click', () => $('#fileInput').click());
+  $('#fileInput').addEventListener('change', async (ev) => {
+    const files = [...ev.target.files];
+    if (!files.length) return;
+    const fd = new FormData();
+    for (const f of files) fd.append('files', f);
+    try {
+      const res = await api('/api/upload', { method: 'POST', body: fd });
+      await loadFiles();
+      for (const n of res.saved || []) state.selected.add(n);
+      if (res.saved && res.saved.length) {
+        state.active = res.saved[0];
+        toast(`已上传 ${res.saved.length} 个文件` + (res.skipped.length ? `，忽略 ${res.skipped.length} 个不支持的文件` : ''));
+      } else {
+        toast('没有可识别的文件（仅支持 eddx / docx / pdf）');
+      }
+      await refreshAll();
+    } catch (e) {
+      toast('上传失败：' + e.message);
+    }
+    ev.target.value = '';
+  });
+
+  $('#btnExport').addEventListener('click', () => {
+    const names = selectedNames();
+    if (!names.length) { toast('请先勾选要导出的文件'); return; }
+    if (!state.records.length) { toast('当前没有可导出的条目'); return; }
+    const a = document.createElement('a');
+    a.href = '/api/export?' + qsFiles(names);
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('正在生成 Excel，请稍候…');
+  });
+
+  document.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      state.filter = chip.dataset.filter;
+      renderRecords();
+    });
+  });
+  $('#searchInput').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    renderRecords();
+  });
+
+  $('#zoomIn').addEventListener('click', () => { state.zoom = Math.min(2.4, state.zoom * 1.15); if (state.active) renderPreview(state.active); });
+  $('#zoomOut').addEventListener('click', () => { state.zoom = Math.max(0.35, state.zoom / 1.15); if (state.active) renderPreview(state.active); });
+  $('#zoomFit').addEventListener('click', () => { state.zoom = 1; if (state.active) renderPreview(state.active); });
+
+  let rz;
+  window.addEventListener('resize', () => {
+    clearTimeout(rz);
+    rz = setTimeout(() => { if (state.active && state.records.length) renderPreview(state.active); }, 200);
+  });
+}
+
+/* ---------- boot ---------- */
+async function boot() {
+  bindEvents();
+  try {
+    await loadFiles();
+  } catch (e) {
+    clearPreview('服务连接失败：' + e.message);
+    return;
+  }
+  const params = new URLSearchParams(location.search);
+  const viewFile = params.get('file');
+  const viewShape = params.get('shape');
+  state.files.forEach(f => state.selected.add(f.name));
+  if (viewFile && state.files.some(f => f.name === viewFile)) state.active = viewFile;
+  await refreshAll();
+  if (viewFile && viewShape) {
+    const target = state.records.find(r => r.file === viewFile && String(r.locator) === String(viewShape));
+    if (target) {
+      selectRecord(target);
+    } else {
+      // 可能是未抽取的条目（如连接线），仍然尝试高亮形状
+      markShapeSelected({ page: Number(params.get('page') || 1), file: viewFile, locator: viewShape }, true);
+    }
+  }
+}
+
+boot();
