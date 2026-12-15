@@ -168,7 +168,6 @@ button { font-family: inherit; cursor: pointer; }
 .rec-id { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; }
 .rec-text { line-height: 1.55; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
 .rec-marked { margin-top: 5px; font-size: 12px; color: var(--red); background: var(--red-soft); border-radius: 6px; padding: 3px 7px; }
-.rec-dup { margin-top: 4px; font-size: 11px; color: #b45309; }
 .rec-file { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
 .toast {

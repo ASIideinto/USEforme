@@ -348,13 +348,6 @@ function renderRecords() {
     id.className = 'badge';
     id.textContent = `#${r.locator}`;
     top.appendChild(id);
-    if (r.duplicateCount > 1) {
-      const dup = document.createElement('span');
-      dup.className = 'badge';
-      dup.style.cssText = 'background:#fff7ed;border-color:#fed7aa;color:#b45309';
-      dup.textContent = `重复×${r.duplicateCount}`;
-      top.appendChild(dup);
-    }
     const rid = document.createElement('span');
     rid.className = 'rec-id';
     rid.textContent = `第${r.page}页 · ${r.shapeType}`;
@@ -371,12 +364,6 @@ function renderRecords() {
       m.className = 'rec-marked';
       m.textContent = `标红：${r.markedText}`;
       card.appendChild(m);
-    }
-    if (r.duplicateCount > 1) {
-      const d = document.createElement('div');
-      d.className = 'rec-dup';
-      d.textContent = `同一文件内相同文案出现 ${r.duplicateCount} 处（重复组 ${r.duplicateGroup}）`;
-      card.appendChild(d);
     }
     const f = document.createElement('div');
     f.className = 'rec-file';

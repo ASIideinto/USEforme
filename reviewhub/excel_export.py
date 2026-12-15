@@ -31,7 +31,6 @@ HEADERS = [
     ("标红颜色", 12),
     ("批注内容(预留)", 24),
     ("批注人(预留)", 12),
-    ("重复标记", 10),
     ("X", 9),
     ("Y", 9),
     ("宽", 9),
@@ -58,35 +57,33 @@ def build_workbook(records: list[dict], base_url: str, local_paths: dict[str, st
     ws.freeze_panes = "A2"
 
     for i, r in enumerate(records, start=1):
+        row = i + 1
         jump_url = (
             f"{base_url.rstrip('/')}/view?file={_q(r['file'])}"
             f"&page={r.get('page', 1)}&shape={_q(str(r.get('locator', '')))}"
         )
         path = local_paths.get(r["file"], "")
-        dup = f"重复x{r['duplicateCount']}" if r.get("duplicateCount", 1) > 1 else ""
         values = [
             i, r["file"], r.get("page", 1), r.get("locator", ""), r.get("shapeType", ""),
             r.get("category", ""), r.get("text", ""), r.get("markedText", ""),
             ", ".join(r.get("markedColors", [])),
-            r.get("note", ""), r.get("author", ""), dup,
+            r.get("note", ""), r.get("author", ""),
             r.get("x", 0), r.get("y", 0), r.get("w", 0), r.get("h", 0),
             "跳转到工作台", path,
         ]
         for col, v in enumerate(values, start=1):
-            cell = ws.cell(row=i, column=col, value=v)
+            cell = ws.cell(row=row, column=col, value=v)
             cell.font = BODY_FONT
             cell.border = BORDER
-            cell.alignment = CENTER if col in (1, 2, 3, 4, 5, 12, 13, 14, 15, 16) else WRAP
-        mark_cell = ws.cell(row=i, column=8)
+            cell.alignment = CENTER if col in (1, 2, 3, 4, 5, 12, 13, 14, 15) else WRAP
+        mark_cell = ws.cell(row=row, column=8)
         if mark_cell.value:
             mark_cell.font = RED_FONT
-        if r.get("duplicateCount", 1) > 1:
-            ws.cell(row=i, column=12).font = Font(name="Microsoft YaHei", size=10, color="B45309")
-        link_cell = ws.cell(row=i, column=17)
+        link_cell = ws.cell(row=row, column=16)
         link_cell.hyperlink = jump_url
         link_cell.font = LINK_FONT
         link_cell.alignment = WRAP
-        path_cell = ws.cell(row=i, column=18)
+        path_cell = ws.cell(row=row, column=17)
         if path:
             path_cell.hyperlink = Path(path).resolve().as_uri()
             path_cell.font = LINK_FONT

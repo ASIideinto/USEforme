@@ -19,8 +19,8 @@ Unified record model (one row in the Excel export):
         "runs": [[{"text": "确认", "color": "#191919"}, {"text": "XXX", "color": "#ff0000"}]],
         "note": "",                  # reserved for Word/PDF comments
         "author": "",                # reserved for Word/PDF comments
-        "duplicateGroup": None,
-        "duplicateCount": 1,
+        "commentGroup": None,        # reserved: duplicate-comment consolidation (comments only)
+        "commentCount": 1,           # reserved: duplicate-comment consolidation (comments only)
     }
 """
 from __future__ import annotations
@@ -28,7 +28,6 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from collections import Counter, defaultdict
 from pathlib import Path
 
 # Fallback mapping: fill colour (RGB) -> category, derived from the sample's legend.
@@ -322,23 +321,9 @@ def load_eddx(path: Path) -> dict:
                 "runs": [b["paragraphs"] for b in s["blocks"]],
                 "note": "",
                 "author": "",
-                "duplicateGroup": None,
-                "duplicateCount": 1,
+                "commentGroup": None,
+                "commentCount": 1,
             })
-
-    # Duplicate text detection (within one file)
-    norm = lambda t: re.sub(r"\s+", "", t or "")
-    groups: dict[str, list[dict]] = defaultdict(list)
-    for r in all_records:
-        if norm(r["text"]):
-            groups[(r["page"], norm(r["text"]))].append(r)
-    dup_no = 0
-    for members in groups.values():
-        if len(members) > 1:
-            dup_no += 1
-            for m in members:
-                m["duplicateGroup"] = dup_no
-                m["duplicateCount"] = len(members)
 
     for r in all_records:
         r["key"] = f"{r['file']}::{r['page']}:{r['locator']}"
