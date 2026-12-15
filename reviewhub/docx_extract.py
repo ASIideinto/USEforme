@@ -381,6 +381,8 @@ def load_docx(path: Path) -> dict:
         para_idx = ctx["anchorPara"].get(cid, ctx["refPara"].get(cid))
         context_text = para_texts.get(para_idx, "") if para_idx is not None else ""
         para_runs = blocks[para_idx]["runs"] if para_idx is not None and para_idx < len(blocks) else []
+        # Revision evidence inside the comment's anchor paragraph (used for audit).
+        anchor_rev_types = sorted({r["revType"] for r in para_runs if r.get("revType")})
         para_runs = [x for x in para_runs if x.get("revType") != "delete"]
         locator = f"comment-{cid}"
         records.append({
@@ -406,6 +408,7 @@ def load_docx(path: Path) -> dict:
             "revisionType": "",
             "commentGroup": None,
             "commentCount": 1,
+            "anchorRevTypes": anchor_rev_types,
         })
         preview_comments[cid] = {
             "id": cid,

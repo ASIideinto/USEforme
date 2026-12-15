@@ -80,6 +80,14 @@ def render_response_html(response: dict, title: str = "审阅答复表") -> str:
         status = r.get("status") or STATUS_DEFAULT
         cls = _STATUS_CLASS.get(status, "pending")
         disp = _esc(r.get("disposition", ""))
+        # audit suggestion badge (only when present)
+        sug_html = ""
+        if r.get("suggestedStatus"):
+            sug_cls = _STATUS_CLASS.get(r["suggestedStatus"], "pending")
+            sug_html = (
+                f"<div class='sug'>建议：<span class='status {sug_cls}'>{_esc(r['suggestedStatus'])}</span>"
+                f"<span class='meta'>{_esc(r.get('auditReason', ''))}</span></div>"
+            )
         row_html.append(
             "<tr>"
             f"<td class='c'>{i}</td>"
@@ -87,7 +95,7 @@ def render_response_html(response: dict, title: str = "审阅答复表") -> str:
             f"<td>{_esc(r['author'] or '（未知）')}<div class='meta'>{_esc(r.get('commentDate', ''))}</div></td>"
             f"<td class='note-cell'>{_esc(r['note'] or '（空批注）')}"
             f"<div class='meta'>原文：{_esc(r.get('anchorText') or r.get('text') or '（未锚定）')}</div></td>"
-            f"<td class='c'><span class='status {cls}'>{_esc(status)}</span></td>"
+            f"<td class='c'><span class='status {cls}'>{_esc(status)}</span>{sug_html}</td>"
             f"<td class='disp'>{disp}</td>"
             "</tr>"
         )
@@ -122,6 +130,8 @@ def render_response_html(response: dict, title: str = "审阅答复表") -> str:
   .status.pending {{ background:#fff7ed; color:#b45309; border:1px solid #fed7aa; }}
   .status.done {{ background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; }}
   .status.review {{ background:#fdf2f8; color:#be185d; border:1px solid #fbcfe8; }}
+  .sug {{ margin-top:5px; font-size:11px; }}
+  .sug .status {{ margin-right:5px; }}
   footer {{ text-align:center; color:var(--muted); font-size:12px; margin-top:8px; }}
   @media print {{ body{{background:#fff}} }}
 </style>

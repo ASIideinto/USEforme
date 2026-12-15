@@ -18,6 +18,7 @@ const state = {
   revMode: 'markup',
   similarLevel: 'standard',
   dispositions: {},
+  audit: {},
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -231,6 +232,7 @@ async function refreshAll() {
   } else {
     data = await api('/api/extract?' + qsFiles(names) + '&similar=' + state.similarLevel);
     state.records = data.records || [];
+    state.audit = data.audit || {};
     state.summaries = {};
     for (const s of data.files || []) state.summaries[s.name] = s;
   }
@@ -657,6 +659,51 @@ function buildDispositionControls(rec) {
   return wrap;
 }
 
+function buildAuditControls(rec) {
+  const sug = state.audit[rec.key];
+  if (!sug || !sug.suggestedStatus) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'audit-controls';
+  const lbl = document.createElement('span');
+  lbl.className = 'audit-label';
+  lbl.textContent = '审计建议';
+  const chip = document.createElement('span');
+  chip.className = 'audit-chip audit-' + sug.evidence;
+  chip.textContent = sug.suggestedStatus;
+  chip.title = sug.reason || '';
+  const reason = document.createElement('span');
+  reason.className = 'audit-reason';
+  reason.textContent = sug.reason || '';
+  const adopt = document.createElement('button');
+  adopt.type = 'button';
+  adopt.className = 'audit-adopt';
+  adopt.textContent = '采纳';
+  adopt.title = '将该建议状态应用到这条批注';
+  adopt.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const d = getDisposition(rec.key);
+    d.status = sug.suggestedStatus;
+    state.dispositions[rec.key] = d;
+    // re-render this card's disposition badge + select
+    const card = adopt.closest('.record-card');
+    if (card) {
+      const sel = card.querySelector('.dispo-status');
+      const badge = card.querySelector('.dispo-badge');
+      if (sel) sel.value = d.status;
+      if (badge) {
+        badge.className = 'dispo-badge dispo-' + d.status;
+        badge.textContent = d.status;
+      }
+    }
+    toast('已采纳建议：' + sug.suggestedStatus);
+  });
+  wrap.appendChild(lbl);
+  wrap.appendChild(chip);
+  wrap.appendChild(reason);
+  wrap.appendChild(adopt);
+  return wrap;
+}
+
 function renderRecords() {
   const list = $('#recordList');
   list.innerHTML = '';
@@ -719,6 +766,8 @@ function renderRecords() {
       anchor.textContent = `批注原文：${r.anchorText || '（未锚定具体文本）'}`;
       card.appendChild(anchor);
       card.appendChild(buildDispositionControls(r));
+      const auditCtl = buildAuditControls(r);
+      if (auditCtl) card.appendChild(auditCtl);
       const body = document.createElement('div');
       body.className = 'rec-text rec-context';
       body.textContent = r.text ? `上下文：${r.text}` : '';

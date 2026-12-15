@@ -16,6 +16,7 @@ from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from reviewhub.audit import audit_comments
 from reviewhub.brief import build_brief, render_brief_html
 from reviewhub.compare import build_compare
 from reviewhub.diff import build_diff
@@ -156,7 +157,8 @@ async def api_upload(files: list[UploadFile] = File(...)):
 @app.get("/api/extract")
 def api_extract(files: list[str] | None = Query(default=None), similar: str = Query(default="standard")):
     results, records = _collect(files, similar_level=_similar_level(similar))
-    return {"files": [summarize_result(res) for res in results], "records": records}
+    audit = audit_comments(records)
+    return {"files": [summarize_result(res) for res in results], "records": records, "audit": audit}
 
 
 @app.get("/api/preview")
@@ -311,6 +313,13 @@ async def api_response_html(request: Request):
     if not comments:
         raise HTTPException(status_code=400, detail="没有可答复的批注，请先选择含批注的文件")
     response_data = build_response(records, dispositions=body.get("dispositions"))
+    audit = audit_comments(records)
+    for row in response_data["rows"]:
+        sug = audit.get(row.get("key", ""))
+        if sug:
+            row["suggestedStatus"] = sug["suggestedStatus"]
+            row["auditEvidence"] = sug["evidence"]
+            row["auditReason"] = sug["reason"]
     html = render_response_html(response_data)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     return Response(
@@ -330,7 +339,16 @@ async def api_response(request: Request):
     comments = [r for r in records if r.get("locatorType") == "comment"]
     if not comments:
         raise HTTPException(status_code=400, detail="没有可答复的批注，请先选择含批注的文件")
-    return build_response(records, dispositions=body.get("dispositions"))
+    response_data = build_response(records, dispositions=body.get("dispositions"))
+    # Attach resolution-audit suggestions to each row.
+    audit = audit_comments(records)
+    for row in response_data["rows"]:
+        sug = audit.get(row.get("key", ""))
+        if sug:
+            row["suggestedStatus"] = sug["suggestedStatus"]
+            row["auditEvidence"] = sug["evidence"]
+            row["auditReason"] = sug["reason"]
+    return response_data
 
 
 @app.get("/api/diff")

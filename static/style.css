@@ -262,6 +262,17 @@ button { font-family: inherit; cursor: pointer; }
 .dispo-input { flex: 1; min-width: 120px; font-size: 11.5px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--text); }
 .dispo-input:focus { outline: none; border-color: var(--primary); }
 
+/* comment resolution audit */
+.audit-controls { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; font-size: 11px; }
+.audit-label { color: var(--muted); }
+.audit-chip { display: inline-block; border-radius: 5px; padding: 1px 7px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.audit-chip.audit-anchor-revision { background: #fdf2f8; border: 1px solid #fbcfe8; color: #be185d; }
+.audit-chip.audit-document-revision { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+.audit-chip.audit-no-revision { background: #f1f5f9; border: 1px solid #e2e8f0; color: #64748b; }
+.audit-reason { color: var(--muted); flex: 1; min-width: 100px; }
+.audit-adopt { font-size: 11px; padding: 1px 8px; border: 1px solid var(--primary); border-radius: 5px; background: transparent; color: var(--primary); cursor: pointer; }
+.audit-adopt:hover { background: var(--primary); color: #fff; }
+
 /* compare modal */
 .modal-mask {
   position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
