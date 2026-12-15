@@ -176,6 +176,10 @@ function renderPreview(name) {
       title.textContent = `${pv.name} · 待接入`;
       return;
     }
+    if (pv.type === 'pdf') {
+      renderPdfPreview(pv, wrap, title);
+      return;
+    }
     if (pv.type === 'docx') {
       renderDocxPreview(pv, wrap, title);
       return;
@@ -275,6 +279,63 @@ function renderPreview(name) {
   }).catch((e) => {
     clearPreview('预览加载失败：' + e.message);
   });
+}
+
+function renderPdfPreview(pv, wrap, title) {
+  const pages = pv.pdfPages || [];
+  title.textContent = `${pv.name} · PDF · 共 ${pages.length} 页`;
+  $('#zoomLabel').textContent = Math.round(state.zoom * 100) + '%';
+  const width = Math.round(820 * state.zoom);
+
+  for (const pg of pages) {
+    const page = document.createElement('div');
+    page.className = 'pdf-page';
+    page.dataset.page = String(pg.page);
+    page.style.width = width + 'px';
+    page.style.aspectRatio = `${pg.width} / ${pg.height}`;
+
+    const img = document.createElement('img');
+    img.src = `/api/pdf_page?file=${encodeURIComponent(pv.name)}&page=${pg.page}&scale=2`;
+    img.alt = `第 ${pg.page} 页`;
+    img.loading = 'lazy';
+    page.appendChild(img);
+
+    const layer = document.createElement('div');
+    layer.className = 'pdf-layer';
+    const recs = state.records.filter(r =>
+      r.file === pv.name && Number(r.page) === Number(pg.page) && r.rects && r.rects.length);
+    for (const rec of recs) {
+      for (const rect of rec.rects) {
+        if (!rect || rect.length < 4) continue;
+        const ov = document.createElement('div');
+        ov.className = 'pdf-overlay ' + (rec.locatorType === 'comment' ? 'pdf-ov-comment' : 'pdf-ov-red');
+        ov.dataset.locator = rec.locator;
+        const x0 = (rect[0] / pg.width) * 100;
+        const y0 = (rect[1] / pg.height) * 100;
+        const x1 = (rect[2] / pg.width) * 100;
+        const y1 = (rect[3] / pg.height) * 100;
+        ov.style.left = x0 + '%';
+        ov.style.top = y0 + '%';
+        ov.style.width = Math.max(0.4, x1 - x0) + '%';
+        ov.style.height = Math.max(0.6, y1 - y0) + '%';
+        ov.title = rec.locatorType === 'comment'
+          ? `${rec.author || '批注'}：${rec.note || ''}`
+          : `标红：${rec.markedText || ''}`;
+        ov.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          selectRecord(rec);
+        });
+        layer.appendChild(ov);
+      }
+    }
+    page.appendChild(layer);
+    wrap.appendChild(page);
+  }
+
+  if (state.selectedKey) {
+    const rec = state.records.find(r => r.key === state.selectedKey);
+    if (rec && rec.file === pv.name) markShapeSelected(rec, false);
+  }
 }
 
 function renderDocxPreview(pv, wrap, title) {
@@ -455,7 +516,7 @@ function renderRecords() {
       card.appendChild(anchor);
       const body = document.createElement('div');
       body.className = 'rec-text rec-context';
-      body.textContent = r.text ? `所在段落：${r.text}` : '';
+      body.textContent = r.text ? `上下文：${r.text}` : '';
       if (r.text) card.appendChild(body);
     } else {
       const body = document.createElement('div');
@@ -486,19 +547,25 @@ function renderRecords() {
 }
 
 function markShapeSelected(rec, scroll) {
-  document.querySelectorAll('.node.selected, .doc-mark.selected, .comment-anchor.selected')
+  document.querySelectorAll('.node.selected, .doc-mark.selected, .comment-anchor.selected, .pdf-overlay.selected')
     .forEach(n => n.classList.remove('selected'));
   const locator = String(rec.locator);
+  const pdfEls = document.querySelectorAll(`.pdf-overlay[data-locator="${CSS.escape(locator)}"]`);
+  if (pdfEls.length) {
+    pdfEls.forEach(el => el.classList.add('selected'));
+    if (scroll !== false) pdfEls[0].scrollIntoView({ block: 'center', inline: 'center' });
+    return;
+  }
   const docEls = document.querySelectorAll(`.doc-page [data-locator="${CSS.escape(locator)}"]`);
   if (docEls.length) {
     docEls.forEach(el => el.classList.add('selected'));
-    if (scroll !== false) docEls[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+    if (scroll !== false) docEls[0].scrollIntoView({ block: 'center', inline: 'center' });
     return;
   }
   const node = document.querySelector(`.page-canvas[data-page="${rec.page}"] .node[data-shape-id="${CSS.escape(locator)}"]`);
   if (node) {
     node.classList.add('selected');
-    if (scroll !== false) node.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+    if (scroll !== false) node.scrollIntoView({ block: 'center', inline: 'center' });
   }
 }
 

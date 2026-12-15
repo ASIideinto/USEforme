@@ -158,6 +158,32 @@ button { font-family: inherit; cursor: pointer; }
 .doc-page .doc-mark.selected { background: #fecaca; box-shadow: 0 0 0 2px rgba(217, 45, 32, 0.55); color: #b42318 !important; }
 .doc-page .red-run { color: var(--red) !important; font-weight: 600; }
 
+/* pdf preview */
+.pdf-page {
+  position: relative; margin: 0 auto 18px; background: #fff;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.14); overflow: hidden;
+}
+.pdf-page img { display: block; width: 100%; height: auto; }
+.pdf-layer { position: absolute; inset: 0; }
+.pdf-overlay {
+  position: absolute; cursor: pointer; border-radius: 2px;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.pdf-overlay.pdf-ov-comment {
+  background: rgba(250, 204, 21, 0.30); border: 1px solid rgba(202, 138, 4, 0.65);
+  mix-blend-mode: multiply;
+}
+.pdf-overlay.pdf-ov-comment:hover { background: rgba(250, 204, 21, 0.55); }
+.pdf-overlay.pdf-ov-red {
+  background: rgba(217, 45, 32, 0.14); border-bottom: 2px solid rgba(217, 45, 32, 0.75);
+}
+.pdf-overlay.pdf-ov-red:hover { background: rgba(217, 45, 32, 0.28); }
+.pdf-overlay.selected {
+  background: rgba(37, 99, 235, 0.25) !important;
+  border: 2px solid var(--primary); mix-blend-mode: normal;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+}
+
 /* records */
 .filters { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); align-items: center; flex-wrap: wrap; flex: 0 0 auto; }
 .chip {

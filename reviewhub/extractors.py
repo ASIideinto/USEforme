@@ -380,21 +380,29 @@ def group_duplicate_comments(records: list[dict]) -> None:
 
 
 def extract_file(path: Path) -> dict:
-    """Dispatcher: .eddx and .docx are supported; .pdf plugs in here later."""
+    """Dispatcher: .eddx, .docx and .pdf are supported."""
     ext = path.suffix.lower()
     if ext == ".eddx":
-        return load_eddx(path)
-    if ext == ".docx":
+        res = load_eddx(path)
+    elif ext == ".docx":
         from .docx_extract import load_docx
 
-        return load_docx(path)
-    return {
-        "type": ext.lstrip("."),
-        "file": path.name,
-        "pageCount": 0,
-        "legend": {},
-        "pages": [],
-        "records": [],
-        "unsupported": True,
-        "message": f"{ext} 解析器将在后续版本接入（批注抽取接口已预留）",
-    }
+        res = load_docx(path)
+    elif ext == ".pdf":
+        from .pdf_extract import load_pdf
+
+        res = load_pdf(path)
+    else:
+        return {
+            "type": ext.lstrip("."),
+            "file": path.name,
+            "pageCount": 0,
+            "legend": {},
+            "pages": [],
+            "records": [],
+            "unsupported": True,
+            "message": f"{ext} 暂不支持",
+        }
+    for r in res.get("records", []):
+        r["key"] = f"{r['file']}::{r['page']}:{r['locator']}"
+    return res

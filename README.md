@@ -2,11 +2,11 @@
 
 从多份被不同人审阅过的文件中，把**标红文字**、**审阅批注/备注**抽取出来，汇总成一个 Excel，并支持从 Excel 点击跳转回工作台预览中对应的原文位置。
 
-当前版本支持 **EdrawMax `.eddx`**（按图例分类 + 标红文字 + 备注信息）和 **Word `.docx`**（批注 + 标红文字）；**PDF 批注**抽取接口已预留，后续接入。
+当前版本支持 **EdrawMax `.eddx`**（按图例分类 + 标红文字 + 备注信息）、**Word `.docx`**（批注 + 标红文字）和 **PDF `.pdf`**（批注/高亮 + 红色文字）。
 
 ## 功能
 
-- 多文件上传 / 选择（`.eddx`、`.docx` 已支持；`.pdf` 待接入）
+- 多文件上传 / 选择（`.eddx`、`.docx`、`.pdf`）
 - `.eddx`：ZIP + XML 解析，提取页、形状、文本、字体颜色、填充/边框色、坐标
 - 自动识别文件内的**图例**（图例色块 + 文字），按填充色给每个形状分类：
   前提条件确认 / 自动动作 / 启动过程中小阶段名称 / 手动操作 / 待确定状态或参数 / 备注信息 / 主要阶段名称
@@ -15,14 +15,18 @@
   - **批注**：批注内容、批注人、批注时间、锚定原文（commentRangeStart/End 范围内的文字）及所在段落
   - **标红文字**：红色系字体颜色（如 `#ff0000`），同一段落内相邻红字合并为一条
   - **批注重复文案汇总**：跨文件/同文件内相同批注文案（忽略空白）归为同一重复组；图形/文档正文不做重复筛查
-- 左侧文件列表、中间预览（eddx 自绘页面 / docx 文档版式渲染，支持缩放）、右侧抽取明细
+- `.pdf`：PyMuPDF 解析，逐页提取
+  - **批注**：高亮 / 下划线 / 波浪线 / 删除线 / 便签 / 自由文本 / 形状等注解的内容、批注人、批注时间、锚定原文与所在行上下文、高亮/批注矩形
+  - **标红文字**：红色字体颜色（如 `#ff0000`），同一行相邻红字合并为一条，保留所在行上下文
+  - 与 Word 批注一起参与**批注重复文案汇总**（同文案跨格式也会归组）
+- 左侧文件列表、中间预览（eddx 自绘页面 / docx 文档版式渲染 / pdf 按页图片 + 批注/标红浮层，支持缩放）、右侧抽取明细
 - 筛选：全部 / 含标红 / 批注 / 备注信息 + 关键词搜索（文本、批注、批注人、ID）
-- 点击明细卡片或预览中的形状/批注锚点/标红文本 → 双向定位并高亮
+- 点击明细卡片或预览中的形状/批注锚点/标红文本/PDF 浮层 → 双向定位并高亮
 - **导出 Excel**：
   - `明细` 表：序号、文件名、页、定位ID、类型、分类、原文全文、标红片段、标红颜色、批注内容、批注人、批注时间、锚定原文、重复批注、X/Y/宽/高、跳转链接、本地文件路径
   - `统计` 表：按文件 × 分类的数量汇总、含标红统计、**批注重复汇总**（重复组 / 批注内容 / 出现次数 / 批注人 / 涉及文件）
   - 「跳转链接」为工作台 URL（`/view?file=...&page=...&shape=...`，shape 即定位ID），在 Excel 中点击即可打开浏览器定位并高亮；「本地文件路径」为本地文件超链接备用
-- 统一记录模型与 `extract_file()` 分发器，新增 PDF 只需增加对应 extractor
+- 统一记录模型与 `extract_file()` 分发器覆盖 `.eddx` / `.docx` / `.pdf` 三种格式
 
 ## 运行
 
@@ -45,6 +49,7 @@ app.py                      FastAPI 服务 / API / 静态页面托管
 reviewhub/
   extractors.py             统一记录模型 + .eddx 解析器 + 图例识别 + 标红判定 + 批注重复分组
   docx_extract.py           .docx 批注 / 标红 / 预览块解析器
+  pdf_extract.py            .pdf 批注 / 标红 / 页面渲染解析器
   excel_export.py           Excel 导出（明细 + 统计、超链接、批注重复汇总）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
@@ -68,9 +73,16 @@ output/                    导出的 Excel（已 gitignore）
 - 文字颜色在 `w:rPr/w:color/@w:val`；字号 `w:sz` 为半磅值
 - 定位ID：批注 `comment-{id}`，标红 `red-{段落下标}-{序号}`
 
+### `.pdf`
+- 用 PyMuPDF 读取 `page.annots()`：高亮类批注取 `QuadPoints` 顶点转矩形，其余取 `Rect`；`info` 提供 content/title/date
+- 锚定原文：取矩形内中心落入的单词（必要时回退 `get_textbox`），并取相交文本行作为上下文
+- 标红文字：扫描 `page.get_text("dict")` 的 span 颜色（RGB），同一行相邻红字合并
+- 定位ID：批注 `annot-{xref}`，标红 `red-{页}-{序号}`
+- 预览：`/api/pdf_page?file=...&page=...&scale=...` 按需渲染页面 PNG（带缓存），前端以百分比定位叠加批注/标红矩形
+
 ## 后续接入约定
 
-- `reviewhub/extractors.py::extract_file(path)` 按扩展名分发；`.pdf` 目前返回占位结果
-- 统一记录模型字段：`locator/locatorType/shapeType/category/text/marked/markedText/note/author/commentDate/anchorText/commentGroup/commentCount`
+- `reviewhub/extractors.py::extract_file(path)` 按扩展名分发（`.eddx` / `.docx` / `.pdf`）
+- 统一记录模型字段：`locator/locatorType/shapeType/category/text/marked/markedText/note/author/commentDate/anchorText/commentGroup/commentCount`，PDF 额外带 `rects` 浮层矩形
 - 重复文案汇总**只针对批注**，由 `group_duplicate_comments(records)` 在合并多文件记录后统一计算；eddx 图形文本与文档正文不做重复筛查
-- 预览与跳转：eddx 用自绘 HTML/SVG 预览按形状 ID 高亮定位；docx 用段落版式预览按定位ID 高亮锚点/标红；pdf 后续接入 pdf.js 定位器，Excel 跳转链接格式不变
+- 预览与跳转：eddx 用自绘 HTML/SVG 预览按形状 ID 高亮定位；docx 用段落版式预览按定位ID 高亮锚点/标红；pdf 用页面渲染图 + 坐标浮层定位；Excel 跳转链接格式统一不变

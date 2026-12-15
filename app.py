@@ -12,7 +12,7 @@ from typing import Iterable
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from reviewhub.excel_export import save_workbook
@@ -165,7 +165,24 @@ def api_preview(file: str = Query(...)):
         "pages": res.get("pages", []),
         "blocks": res.get("blocks", []),
         "comments": res.get("comments", {}),
+        "pdfPages": res.get("pdfPages", []),
     }
+
+
+@app.get("/api/pdf_page")
+def api_pdf_page(file: str = Query(...), page: int = Query(1), scale: float = Query(1.5)):
+    path = _find_file(file)
+    if path is None or path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=404, detail="PDF 文件不存在")
+    if not (0.5 <= scale <= 4):
+        raise HTTPException(status_code=400, detail="scale 超出范围")
+    from reviewhub.pdf_extract import render_page_png
+
+    try:
+        data = render_page_png(path, page, scale)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="页码超出范围")
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
 
 
 @app.get("/api/export")
