@@ -70,7 +70,7 @@ Windows 下可直接双击 `start.bat`：自动检查 Python 与依赖（缺失�
 
 ## 测试
 
-最小回归测试使用标准库 `unittest`，不需要额外安装测试框架：
+最小回归测试使用标准库 `unittest`，不需要额外安装测试框架（路由级测试另需 `httpx`，见 `requirements.txt`）：
 
 ```bash
 python -m unittest discover -s tests -v
@@ -82,6 +82,8 @@ python -m unittest discover -s tests -v
 - `tests/test_excel_export.py`：明细表头与行数、修订内容列、跳转超链接、本地路径链接、重复批注列、统计表重复汇总与修订汇总、脱敏导出隐藏本地路径
 - `tests/test_html_export.py`：离线快照内联数据完整性（记录 / 预览 / PDF 页面图 / 内嵌 Excel / 内嵌对比）、无外部静态引用、payload 不逃逸 `script` 标签、输出文件名唯一、脱敏快照不含本地路径
 - `tests/test_compare.py`：段落对齐（相同 / 替换 / 插入 / 仅单侧有段落）、相似度配对、批注/标红/修订挂载、多人关注与文本差异统计、需至少两份 docx
+- `tests/test_brief.py`：审阅简报（totals / 文件行 / 审阅人汇总 / 相似与重复聚类 / 多人关注段落 / HTML 区块与转义 / JSON 序列化）
+- `tests/test_api.py`：FastAPI 路由回归（health / files / extract / preview / compare / export / export_html / brief / brief_html / upload / 脱敏 / 错误响应），用 `fastapi.testclient.TestClient` 与合成夹具，不依赖真实样本（需 `httpx`）
 - `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
 ## 目录结构

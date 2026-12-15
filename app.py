@@ -217,10 +217,10 @@ def api_export_html(
     redact: bool = Query(default=False),
 ):
     """Export a self-contained offline workbench HTML snapshot."""
-    names = _resolve_names(files)
-    results, records = _collect(names)
+    results, records = _collect(files)
     if not records:
         raise HTTPException(status_code=400, detail="没有可导出的条目，请先选择包含内容的文件")
+    names = [res["file"] for res in results]
     local_paths = {}
     for res in results:
         p = _find_file(res["file"])
