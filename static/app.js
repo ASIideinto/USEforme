@@ -15,7 +15,27 @@ const state = {
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
+function inlineApi(path) {
+  const data = window.__INLINE__;
+  const [p, qs] = path.split('?');
+  const params = new URLSearchParams(qs || '');
+  if (p === '/api/files') return Promise.resolve({ files: data.files || [] });
+  if (p === '/api/extract') {
+    const names = params.getAll('files');
+    const recs = (data.records || []).filter(r => !names.length || names.includes(r.file));
+    const sums = (data.summaries || []).filter(s => !names.length || names.includes(s.name));
+    return Promise.resolve({ files: sums, records: recs });
+  }
+  if (p === '/api/preview') {
+    const name = params.get('file') || '';
+    const pv = (data.previews || {})[name];
+    return pv ? Promise.resolve(pv) : Promise.reject(new Error('离线快照中未包含该文件的预览数据'));
+  }
+  return Promise.reject(new Error('离线快照不支持该操作，请使用本地工作台服务'));
+}
+
 async function api(path, options) {
+  if (window.__INLINE__) return inlineApi(path);
   const res = await fetch(path, options);
   if (!res.ok) {
     let msg = `请求失败 (${res.status})`;
@@ -281,6 +301,13 @@ function renderPreview(name) {
   });
 }
 
+function pdfPageSrc(name, page) {
+  const inline = window.__INLINE__;
+  const hit = inline && inline.pdfImages && inline.pdfImages[name] && inline.pdfImages[name][String(page)];
+  if (hit) return hit;
+  return `/api/pdf_page?file=${encodeURIComponent(name)}&page=${page}&scale=2`;
+}
+
 function renderPdfPreview(pv, wrap, title) {
   const pages = pv.pdfPages || [];
   title.textContent = `${pv.name} · PDF · 共 ${pages.length} 页`;
@@ -295,7 +322,7 @@ function renderPdfPreview(pv, wrap, title) {
     page.style.aspectRatio = `${pg.width} / ${pg.height}`;
 
     const img = document.createElement('img');
-    img.src = `/api/pdf_page?file=${encodeURIComponent(pv.name)}&page=${pg.page}&scale=2`;
+    img.src = pdfPageSrc(pv.name, pg.page);
     img.alt = `第 ${pg.page} 页`;
     img.loading = 'lazy';
     page.appendChild(img);
@@ -635,6 +662,18 @@ function bindEvents() {
     const names = selectedNames();
     if (!names.length) { toast('请先勾选要导出的文件'); return; }
     if (!state.records.length) { toast('当前没有可导出的条目'); return; }
+    if (window.__INLINE__) {
+      const x = window.__INLINE__.xlsx;
+      if (!x) { toast('该离线快照未内嵌 Excel 汇总'); return; }
+      const a = document.createElement('a');
+      a.href = x.data;
+      a.download = x.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast('已保存快照内嵌的 Excel 汇总（包含快照内全部文件）');
+      return;
+    }
     const a = document.createElement('a');
     a.href = '/api/export?' + qsFiles(names);
     a.download = '';
@@ -642,6 +681,21 @@ function bindEvents() {
     a.click();
     a.remove();
     toast('正在生成 Excel，请稍候…');
+  });
+
+  const btnHtml = $('#btnExportHtml');
+  if (btnHtml) btnHtml.addEventListener('click', () => {
+    if (window.__INLINE__) { toast('当前已经是离线快照'); return; }
+    const names = selectedNames();
+    if (!names.length) { toast('请先勾选要导出的文件'); return; }
+    if (!state.records.length) { toast('当前没有可导出的条目'); return; }
+    const a = document.createElement('a');
+    a.href = '/api/export_html?' + qsFiles(names);
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('正在生成离线 HTML 工作台（含预览与 Excel），请稍候…');
   });
 
   document.querySelectorAll('.chip').forEach((chip) => {
@@ -670,6 +724,20 @@ function bindEvents() {
 
 /* ---------- boot ---------- */
 async function boot() {
+  if (window.__INLINE__) {
+    const up = $('#btnUpload');
+    if (up) up.hidden = true;
+    const bh = $('#btnExportHtml');
+    if (bh) bh.hidden = true;
+    const h1 = document.querySelector('.brand h1');
+    if (h1) h1.textContent = '审阅文本汇总工作台 · 离线快照';
+    const sub = document.querySelector('.brand p');
+    if (sub) {
+      const at = window.__INLINE__.generatedAt ? ` · 生成于 ${window.__INLINE__.generatedAt}` : '';
+      sub.textContent = `离线快照${at} · 数据与页面图已内嵌，可离线查看与定位`;
+    }
+    document.title = '审阅文本汇总工作台 · 离线快照';
+  }
   bindEvents();
   try {
     await loadFiles();

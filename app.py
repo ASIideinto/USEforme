@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import extract_file, group_duplicate_comments
+from reviewhub.html_export import save_static_workbench, summarize_result
 
 BASE_DIR = Path(__file__).resolve().parent
 SAMPLES_DIR = BASE_DIR / "samples" / "real"
@@ -136,21 +137,7 @@ async def api_upload(files: list[UploadFile] = File(...)):
 @app.get("/api/extract")
 def api_extract(files: list[str] | None = Query(default=None)):
     results, records = _collect(files)
-    file_summaries = []
-    for res in results:
-        file_summaries.append({
-            "name": res["file"],
-            "type": res.get("type"),
-            "supported": not res.get("unsupported", False),
-            "message": res.get("message", ""),
-            "pageCount": res.get("pageCount", 0),
-            "legend": res.get("legend", {}),
-            "recordCount": len(res.get("records", [])),
-            "markedCount": sum(1 for r in res.get("records", []) if r.get("marked")),
-            "commentCount": sum(1 for r in res.get("records", []) if r.get("locatorType") == "comment"),
-            "revisionCount": sum(1 for r in res.get("records", []) if r.get("locatorType") == "revision"),
-        })
-    return {"files": file_summaries, "records": records}
+    return {"files": [summarize_result(res) for res in results], "records": records}
 
 
 @app.get("/api/preview")
@@ -201,6 +188,38 @@ def api_export(request: Request, files: list[str] | None = Query(default=None)):
     return FileResponse(
         out_path,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=out_path.name,
+    )
+
+
+@app.get("/api/export_html")
+def api_export_html(request: Request, files: list[str] | None = Query(default=None)):
+    """Export a self-contained offline workbench HTML snapshot."""
+    names = _resolve_names(files)
+    results, records = _collect(names)
+    if not records:
+        raise HTTPException(status_code=400, detail="没有可导出的条目，请先选择包含内容的文件")
+    local_paths = {}
+    for res in results:
+        p = _find_file(res["file"])
+        if p is not None:
+            local_paths[res["file"]] = str(p)
+    base_url = str(request.base_url).rstrip("/")
+    xlsx_path = save_workbook(records, base_url, local_paths, OUTPUT_DIR)
+    wanted = set(names)
+    file_items = [f for f in _list_files() if f["name"] in wanted]
+    out_path = save_static_workbench(
+        results,
+        records,
+        file_items,
+        OUTPUT_DIR,
+        base_url=base_url,
+        local_paths=local_paths,
+        xlsx_path=xlsx_path,
+    )
+    return FileResponse(
+        out_path,
+        media_type="text/html; charset=utf-8",
         filename=out_path.name,
     )
 

@@ -294,3 +294,32 @@ def render_page_png(path: Path, page_no: int, scale: float = 1.5) -> bytes:
         while len(_render_cache) > _RENDER_CACHE_MAX:
             _render_cache.popitem(last=False)
     return data
+
+
+def render_page_jpeg(path: Path, page_no: int, scale: float = 2.0, quality: int = 82) -> bytes:
+    """Render one PDF page to JPEG bytes (cached).
+
+    Used when embedding page images into the offline HTML snapshot: JPEG keeps
+    photo-heavy pages an order of magnitude smaller than PNG.
+    """
+    path = Path(path)
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size, int(page_no), round(float(scale), 2), "jpg", int(quality))
+    with _render_lock:
+        if key in _render_cache:
+            _render_cache.move_to_end(key)
+            return _render_cache[key]
+    doc = fitz.open(path)
+    try:
+        if page_no < 1 or page_no > len(doc):
+            raise ValueError("page out of range")
+        page = doc.load_page(page_no - 1)
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+        data = pix.tobytes("jpg", jpg_quality=quality)
+    finally:
+        doc.close()
+    with _render_lock:
+        _render_cache[key] = data
+        while len(_render_cache) > _RENDER_CACHE_MAX:
+            _render_cache.popitem(last=False)
+    return data

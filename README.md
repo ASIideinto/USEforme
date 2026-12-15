@@ -27,6 +27,11 @@
   - `明细` 表（21 列）：序号、文件名、页、定位ID、类型、分类、原文全文、标红片段、标红颜色、批注内容、批注/修订人、批注/修订时间、锚定原文、修订内容、重复批注、X/Y/宽/高、跳转链接、本地文件路径
   - `统计` 表：按文件 × 分类的数量汇总、含标红统计、**批注重复汇总**（重复组 / 批注内容 / 出现次数 / 批注人 / 涉及文件）、**Word 修订汇总**（按修订人统计插入/删除条数）
   - 「跳转链接」为工作台 URL（`/view?file=...&page=...&shape=...`，shape 即定位ID），在 Excel 中点击即可打开浏览器定位并高亮；「本地文件路径」为本地文件超链接备用
+- **导出离线 HTML 工作台**（`/api/export_html` 或页面右上角按钮）：
+  - 把当前勾选文件的抽取记录、预览数据（eddx 页面结构 / docx 段落块 / PDF 页面图）、内嵌的 Excel 汇总打包成**单个自包含 `.html`**（样式与脚本全部内联，无外部请求），双击即可离线打开
+  - 离线快照中同样支持筛选、搜索、点击定位高亮；PDF 页面图以 JPEG 内嵌（2x 渲染），页面体积约为 PNG 的 1/4
+  - 支持带参数定位：`审阅工作台_xxx.html?file=<文件名>&shape=<定位ID>`（与 `/view` 参数一致），可直接作为跳转链接分发
+  - 局限：快照是静态副本，不能上传新文件；批注重复分组按导出时勾选的文件集合计算，离线取消勾选仅做显示过滤；「导出 Excel」按钮会下载内嵌的整份汇总表
 - 统一记录模型与 `extract_file()` 分发器覆盖 `.eddx` / `.docx` / `.pdf` 三种格式
 
 ## 运行
@@ -40,8 +45,8 @@ python app.py --port 8080    # 自定义端口
 浏览器打开 http://127.0.0.1:8000 。
 
 - 把待处理的文件放进 `samples/real/`，或直接在页面右上角「上传文件」
-- 勾选多个文件 → 右侧汇总明细 → 「导出 Excel」
-- Excel 里的跳转链接需要工作台处于运行状态
+- 勾选多个文件 → 右侧汇总明细 → 「导出 Excel」或「导出离线 HTML」
+- Excel 里的跳转链接需要工作台处于运行状态；离线 HTML 快照内的定位不依赖服务
 
 ## 测试
 
@@ -54,6 +59,7 @@ python -m unittest discover -s tests -v
 - `tests/test_extractors.py`：用内存构造的最小 eddx / docx / pdf 样本验证抽取器、图例回退、批注与标红字段、Word 修订（w:ins / w:del）、PDF 页面渲染
 - `tests/test_duplicate_comments.py`：批注重复分组（仅批注参与、忽略空白与大小写、跨文件、非批注不参与）
 - `tests/test_excel_export.py`：明细表头与行数、修订内容列、跳转超链接、本地路径链接、重复批注列、统计表重复汇总与修订汇总
+- `tests/test_html_export.py`：离线快照内联数据完整性（记录 / 预览 / PDF 页面图 / 内嵌 Excel）、无外部静态引用、payload 不逃逸 `script` 标签、输出文件名唯一
 - `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
 ## 目录结构
@@ -65,11 +71,12 @@ reviewhub/
   docx_extract.py           .docx 批注 / 修订 / 标红 / 预览块解析器
   pdf_extract.py            .pdf 批注 / 标红 / 页面渲染解析器
   excel_export.py           Excel 导出（明细 + 统计、超链接、批注重复汇总）
+  html_export.py            离线单文件 HTML 工作台快照（内联记录 / 预览 / PDF 页面图 / Excel）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
 tests/
   _fixtures.py              合成最小样本与通用测试工具
-  test_*.py                 抽取器 / 批注重复分组 / Excel 导出 / 真实样本回归
+  test_*.py                 抽取器 / 批注重复分组 / Excel 导出 / 离线 HTML / 真实样本回归
 samples/                   本地样本目录（已 gitignore）
 uploads/                   页面「上传文件」保存目录（已 gitignore）
 output/                    导出的 Excel（已 gitignore）
