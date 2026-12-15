@@ -1,0 +1,8 @@
+# Local sample inputs and generated outputs (may contain confidential review data)
+samples/
+output/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
