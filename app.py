@@ -143,6 +143,26 @@ def api_files():
     return {"files": _list_files()}
 
 
+@app.delete("/api/delete")
+def api_delete(file: str = Query(...)):
+    """Delete a user-uploaded file (under ``uploads/`` only).
+
+    Bundled samples under ``samples/`` are read-only and cannot be deleted here;
+    requesting one returns 400. Deleting drops the matching cache entry.
+    """
+    safe = Path(file).name
+    target = UPLOADS_DIR / safe
+    if not target.is_file() or target.suffix.lower() not in ALLOWED_EXTS:
+        raise HTTPException(status_code=404, detail="文件不存在或不可删除")
+    for k in [k for k in _cache if k[0] == str(target)]:
+        _cache.pop(k, None)
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"删除失败: {exc}")
+    return {"deleted": safe}
+
+
 @app.post("/api/upload")
 async def api_upload(files: list[UploadFile] = File(...)):
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)

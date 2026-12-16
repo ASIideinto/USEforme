@@ -203,6 +203,32 @@ function renderFiles() {
     meta.appendChild(sub);
     item.appendChild(cb);
     item.appendChild(meta);
+    // 仅在线工作台、且为用户上传的文件（source === 'uploads'）可删除；
+    // 内置示例与离线快照只读。
+    if (!window.__INLINE__ && f.source === 'uploads') {
+      const del = document.createElement('button');
+      del.className = 'file-del';
+      del.type = 'button';
+      del.title = '删除该文件';
+      del.textContent = '×';
+      del.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`确定删除文件「${f.name}」吗？此操作不可恢复。`)) return;
+        try {
+          await api('/api/delete?file=' + encodeURIComponent(f.name), { method: 'DELETE' });
+          state.selected.delete(f.name);
+          state.previews.delete(f.name);
+          delete state.summaries[f.name];
+          if (state.active === f.name) state.active = null;
+          await loadFiles();
+          await refreshAll();
+          toast('已删除：' + f.name);
+        } catch (e) {
+          toast('删除失败：' + e.message);
+        }
+      });
+      item.appendChild(del);
+    }
     item.addEventListener('click', async () => {
       if (!state.selected.has(f.name)) state.selected.add(f.name);
       state.active = f.name;

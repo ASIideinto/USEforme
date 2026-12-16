@@ -91,6 +91,14 @@ button { font-family: inherit; cursor: pointer; }
 .file-item:hover { background: #f8fafc; }
 .file-item.active { background: #eef4ff; border-color: #bfdbfe; }
 .file-item input { margin-top: 2px; }
+.file-del {
+  flex: 0 0 auto; width: 20px; height: 20px; line-height: 1;
+  border: none; background: transparent; color: var(--muted);
+  font-size: 16px; border-radius: 5px; cursor: pointer;
+  opacity: 0; transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.file-item:hover .file-del, .file-item:focus-within .file-del { opacity: 1; }
+.file-del:hover { background: #fee2e2; color: #dc2626; }
 .file-meta { min-width: 0; flex: 1; }
 .file-name { font-weight: 600; word-break: break-all; line-height: 1.35; }
 .file-sub { color: var(--muted); font-size: 11px; margin-top: 2px; }

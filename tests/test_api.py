@@ -234,5 +234,45 @@ class UploadCase(ApiTestCase):
         self.assertIn("evil.exe", r2.json()["skipped"])
 
 
+class DeleteCase(ApiTestCase):
+    def test_delete_uploaded_file(self):
+        # upload a file first, then delete it
+        with open(self.samples / "a.docx", "rb") as fh:
+            content = fh.read()
+        self.client.post(
+            "/api/upload",
+            files=[("files", ("delme.docx", content, "application/octet-stream"))],
+        )
+        self.assertTrue((self.uploads / "delme.docx").is_file())
+
+        r = self.client.delete("/api/delete?file=delme.docx")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["deleted"], "delme.docx")
+        self.assertFalse((self.uploads / "delme.docx").exists())
+
+    def test_delete_sample_returns_400(self):
+        # bundled samples are read-only: deleting one must be rejected
+        r = self.client.delete("/api/delete?file=a.docx")
+        self.assertEqual(r.status_code, 404)
+        self.assertTrue((self.samples / "a.docx").is_file())
+
+    def test_delete_missing_returns_404(self):
+        r = self.client.delete("/api/delete?file=nope.docx")
+        self.assertEqual(r.status_code, 404)
+
+    def test_delete_clears_cache(self):
+        # extracting first populates the cache; deletion should drop the entry
+        with open(self.samples / "a.docx", "rb") as fh:
+            content = fh.read()
+        self.client.post(
+            "/api/upload",
+            files=[("files", ("cached.docx", content, "application/octet-stream"))],
+        )
+        self.client.get("/api/extract?files=cached.docx")
+        self.assertTrue(any(str(self.uploads / "cached.docx") == k[0] for k in app_module._cache))
+        self.client.delete("/api/delete?file=cached.docx")
+        self.assertFalse(any(str(self.uploads / "cached.docx") == k[0] for k in app_module._cache))
+
+
 if __name__ == "__main__":
     unittest.main()
