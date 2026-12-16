@@ -16,10 +16,12 @@ if _DEPS_DIR.is_dir():
     sys.path.insert(0, str(_DEPS_DIR))
 
 import argparse
+import base64
 import json
 import re
 import threading
 import time
+import zipfile
 from copy import deepcopy
 from datetime import datetime
 from typing import Iterable
@@ -33,6 +35,7 @@ from reviewhub.audit import audit_comments
 from reviewhub.brief import build_brief, render_brief_html
 from reviewhub.compare import build_compare
 from reviewhub.diff import build_diff
+from reviewhub.docx_merge import merge_docx_comments, summarize_merge
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import (
     SIMILAR_LEVELS,
@@ -336,6 +339,54 @@ def api_export(
         out_path,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename=out_path.name,
+    )
+
+
+@app.get("/api/merge_docx")
+def api_merge_docx(
+    files: list[str] | None = Query(default=None),
+    base: str | None = Query(default=None),
+):
+    """Merge comments from several .docx versions of one document into one .docx.
+
+    The first selected .docx (or ``base`` when given) is the layout base: its
+    styles, images and tracked changes stay untouched. Comments from the other
+    selected .docx files are re-anchored onto the matching text in the base and
+    written into the base copy's ``word/comments.xml``. Non-docx selections are
+    ignored. ``X-Merge-Summary`` carries a base64 JSON summary for the UI.
+    """
+    names = _resolve_names(files)
+    docx_names = [n for n in names if n.lower().endswith(".docx")]
+    if len(docx_names) < 2:
+        raise HTTPException(
+            status_code=400, detail="请至少勾选两份 .docx 文件（同一文档的不同审阅版本）"
+        )
+    base_name = base if base in docx_names else docx_names[0]
+    base_path = _find_file(base_name)
+    if base_path is None:
+        raise HTTPException(status_code=404, detail="底稿文件不存在")
+    source_paths = []
+    for n in docx_names:
+        if n == base_name:
+            continue
+        p = _find_file(n)
+        if p is not None:
+            source_paths.append(p)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_path = OUTPUT_DIR / f"合并批注_{base_path.stem}_{stamp}.docx"
+    try:
+        stats = merge_docx_comments(base_path, source_paths, out_path)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=400, detail=f"合并失败: {exc}")
+    summary = summarize_merge(stats)
+    payload = base64.b64encode(
+        json.dumps(summary, ensure_ascii=False).encode("utf-8")
+    ).decode("ascii")
+    return FileResponse(
+        out_path,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=out_path.name,
+        headers={"X-Merge-Summary": payload},
     )
 
 

@@ -106,7 +106,7 @@ function dataUrlToBlob(dataUrl) {
 /* Fetch the generated export into memory first, then download it as a blob.
    Retries once on network errors / empty bodies so an aborted stream (the old
    IncompleteRead problem) does not surface to the user as a 0-byte download. */
-async function downloadFromUrl(url, fallbackName) {
+async function downloadFromUrl(url, fallbackName, onResponse) {
   let lastErr;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -121,6 +121,7 @@ async function downloadFromUrl(url, fallbackName) {
         err.retryable = res.status >= 500;
         throw err;
       }
+      if (onResponse) { try { onResponse(res); } catch (_) {} }
       const blob = await res.blob();
       if (!blob.size) {
         const err = new Error('导出文件为空');
@@ -1499,6 +1500,40 @@ function bindEvents() {
       toast('导出失败：' + e.message + '，请重试');
     } finally {
       btnResponse.disabled = false;
+    }
+  });
+
+  const btnMergeDocx = $('#btnMergeDocx');
+  if (btnMergeDocx) btnMergeDocx.addEventListener('click', async () => {
+    if (window.__INLINE__) { toast('离线快照不含合并批注功能，请使用本地工作台服务'); return; }
+    const names = selectedNames().filter(n => /\.docx$/i.test(n));
+    if (names.length < 2) { toast('请至少勾选两份 .docx 文件（同一文档的不同审阅版本）'); return; }
+    if (btnMergeDocx.disabled) return;
+    btnMergeDocx.disabled = true;
+    toast('正在合并批注（以列表第一份勾选的 docx 为底稿）…');
+    let summary = null;
+    try {
+      const name = await downloadFromUrl('/api/merge_docx?' + qsFiles(names), '合并批注.docx', (res) => {
+        const h = res.headers.get('X-Merge-Summary');
+        if (!h) return;
+        try {
+          const bin = atob(h);
+          const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+          summary = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        } catch (_) {}
+      });
+      if (summary) {
+        const skipped = summary.skipped ? `，跳过 ${summary.skipped} 条` : '';
+        const approx = summary.approximate ? `（其中 ${summary.approximate} 条定位到整段）` : '';
+        const existing = summary.existing ? `＋底稿原有 ${summary.existing} 条` : '';
+        toast(`已合并 ${summary.merged} 条批注${approx}${existing}${skipped} → ${name}`);
+      } else {
+        toast('已导出：' + name);
+      }
+    } catch (e) {
+      toast('合并失败：' + e.message);
+    } finally {
+      btnMergeDocx.disabled = false;
     }
   });
 
