@@ -33,7 +33,17 @@ other reviewers are merged as well:
   (``w:pPr/w:rPr/w:del``) when the source deleted the paragraph mark.
 
 Move revisions, formatting (``rPrChange``) and table-level revisions are not
-merged.
+merged. Comments anchored in headers, footers, footnotes and endnotes are
+merged as well: they are re-located inside the matching paragraph of the
+same part kind in the base (body comments go to the body, header comments to
+a matching base header, ...); comments whose part/paragraph is missing in the
+base are skipped and reported.
+
+``analyze_merge()`` runs the same matching logic without writing anything: it
+reports the anticipated counts, the skipped items and **revision conflicts**
+(two reviewers deleting overlapping text, inserting inside another reviewer's
+deletion, or inserting different text at the same position). The merge itself
+attaches these conflicts to its stats / summary.
 """
 from __future__ import annotations
 
@@ -158,6 +168,11 @@ def _iter_paragraphs(container: ET.Element):
             if content is not None:
                 yield from _iter_paragraphs(content)
         elif tag in (_q("ins"), _q("del"), _q("moveTo"), _q("moveFrom")):
+            yield from _iter_paragraphs(child)
+        elif tag == _q("pPr"):
+            continue
+        else:
+            # footnote / endnote / other wrapper elements
             yield from _iter_paragraphs(child)
 
 
@@ -336,19 +351,31 @@ def _walk_events(el: ET.Element, deleted: bool = False):
             yield from _walk_events(child, deleted)
 
 
-def _collect_source_comments(path: Path) -> list[dict]:
-    """Extract comments + their anchor position from one .docx."""
-    with zipfile.ZipFile(path) as z:
-        names = set(z.namelist())
-        if "word/document.xml" not in names or "word/comments.xml" not in names:
-            return []
-        meta = _read_comments_meta(z.read("word/comments.xml"))
-        root = ET.fromstring(z.read("word/document.xml"))
-    body = root.find(_q("body"))
-    if body is None:
-        body = root
-    paras = list(_iter_paragraphs(body))
+_COMMENT_PART_RE = re.compile(r"^word/(?:header|footer)\d*\.xml$")
+_NOTE_PARTS = ("word/footnotes.xml", "word/endnotes.xml")
 
+
+def _is_comment_part(name: str) -> bool:
+    """True for parts whose paragraphs may carry comment anchors."""
+    return name == "word/document.xml" or name in _NOTE_PARTS or bool(
+        _COMMENT_PART_RE.match(name)
+    )
+
+
+def _part_kind(name: str) -> str:
+    if name.startswith("word/header"):
+        return "header"
+    if name.startswith("word/footer"):
+        return "footer"
+    if name == "word/footnotes.xml":
+        return "footnotes"
+    if name == "word/endnotes.xml":
+        return "endnotes"
+    return "document"
+
+
+def _collect_part_anchors(paras: list[ET.Element]) -> dict[str, dict]:
+    """Return ``{comment_id: {para_index, para_text, start, end}}`` for *paras*."""
     anchors: dict[str, dict] = {}
     for idx, p in enumerate(paras):
         parts: list[str] = []
@@ -374,26 +401,63 @@ def _collect_source_comments(path: Path) -> list[dict]:
             if e < s:
                 e = len(plain)
             anchors.setdefault(cid, {"para_index": idx, "para_text": plain, "start": s, "end": e})
+    return anchors
+
+
+def _collect_source_comments(path: Path) -> list[dict]:
+    """Extract comments + their anchor position from one .docx.
+
+    Scans the body and, when present, header/footer/footnote/endnote parts.
+    Each returned dict carries ``part`` (zip part name) in addition to the
+    paragraph / anchor coordinates.
+    """
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        if "word/document.xml" not in names or "word/comments.xml" not in names:
+            return []
+        meta = _read_comments_meta(z.read("word/comments.xml"))
+        parsed_parts: list[tuple[str, list[ET.Element], dict[str, dict]]] = []
+        for part in sorted(n for n in names if _is_comment_part(n)):
+            raw = z.read(part)
+            if part != "word/document.xml" and b"comment" not in raw:
+                continue
+            try:
+                root = ET.fromstring(raw)
+            except ET.ParseError:
+                continue
+            if part == "word/document.xml":
+                body = root.find(_q("body"))
+                container = body if body is not None else root
+            else:
+                container = root
+            paras = list(_iter_paragraphs(container))
+            parsed_parts.append((part, paras, _collect_part_anchors(paras)))
 
     out: list[dict] = []
-    for cid, m in meta.items():
-        a = anchors.get(cid)
-        if a is None:
-            continue
-        plain = a["para_text"]
-        out.append({
-            "cid": cid,
-            "author": m["author"],
-            "date": m["date"],
-            "initials": m["initials"],
-            "note": m["note"],
-            "para_index": a["para_index"],
-            "para_text": plain,
-            "start": a["start"],
-            "end": a["end"],
-            "anchor_text": plain[a["start"]:a["end"]].strip(),
-            "para_count": len(paras),
-        })
+    seen: set[str] = set()
+    for part, paras, anchors in parsed_parts:
+        for cid, m in meta.items():
+            if cid in seen:
+                continue
+            a = anchors.get(cid)
+            if a is None:
+                continue
+            seen.add(cid)
+            plain = a["para_text"]
+            out.append({
+                "cid": cid,
+                "author": m["author"],
+                "date": m["date"],
+                "initials": m["initials"],
+                "note": m["note"],
+                "part": part,
+                "para_index": a["para_index"],
+                "para_text": plain,
+                "start": a["start"],
+                "end": a["end"],
+                "anchor_text": plain[a["start"]:a["end"]].strip(),
+                "para_count": len(paras),
+            })
     return out
 
 
@@ -488,6 +552,82 @@ def _locate_anchor_in_para(c: dict, base_plain: str) -> tuple[int, int, bool] | 
         return s, e, False
     # text inside the phrase changed: anchor to the whole matched paragraph
     return 0, len(base_plain), True
+
+
+# --------------------------------------------------------------------------- #
+# Comment targets in the base document (body + header/footer/footnote parts)
+# --------------------------------------------------------------------------- #
+def _load_base_extra_parts(entries: dict[str, bytes]) -> dict[str, dict]:
+    """Parse header/footer/footnote/endnote parts of the base for comment anchors."""
+    parts: dict[str, dict] = {}
+    for name in entries:
+        if not _is_comment_part(name) or name == "word/document.xml":
+            continue
+        try:
+            text = entries[name].decode("utf-8")
+            root = ET.fromstring(text)
+        except (UnicodeDecodeError, ET.ParseError):
+            continue
+        paras = list(_iter_paragraphs(root))
+        parts[name] = {
+            "root": root,
+            "text": text,
+            "paras": paras,
+            "texts": [_para_plain(p) for p in paras],
+            "dirty": False,
+        }
+    return parts
+
+
+def _resolve_comment_target(
+    c: dict,
+    base_paras: list[ET.Element],
+    base_texts: list[str],
+    extra_parts: dict[str, dict],
+) -> tuple[dict | None, str]:
+    """Find the base paragraph a source comment should anchor to.
+
+    Returns ``(target, reason)`` where *target* (when found) is a dict with
+    ``owner`` (``"document"`` / ``"part"``), ``para`` (the base ``w:p``),
+    ``text`` (its plain text), ``pi`` (paragraph index) and, for extra parts,
+    ``part`` / ``pd``.  Comments anchored in a header/footer/footnote only
+    match base paragraphs in the same kind of part.
+    """
+    part = c.get("part") or "word/document.xml"
+    if part == "word/document.xml":
+        pi, _ratio = _best_para_for_comment(c, base_texts)
+        if pi is None:
+            return None, "底稿中未找到对应段落"
+        return {
+            "owner": "document", "para": base_paras[pi],
+            "text": base_texts[pi], "pi": pi,
+        }, ""
+
+    kind = _part_kind(part)
+    best = None
+    for name, pd in extra_parts.items():
+        if _part_kind(name) != kind:
+            continue
+        probe = dict(c)
+        probe["para_count"] = max(len(pd["texts"]), 1)
+        pi, ratio = _best_para_for_comment(probe, pd["texts"])
+        if pi is None:
+            continue
+        score = (ratio, 1 if name == part else 0)
+        if best is None or score > best[0]:
+            best = (score, name, pd, pi)
+    if best is None:
+        label = {"header": "页眉", "footer": "页脚", "footnotes": "脚注", "endnotes": "尾注"}.get(
+            kind, "页眉/页脚/脚注"
+        )
+        if not any(_part_kind(n) == kind for n in extra_parts):
+            return None, f"底稿中没有{label}部件，无法定位该批注"
+        return None, f"底稿的{label}中未找到对应段落"
+    _score, name, pd, pi = best
+    return {
+        "owner": "part", "part": name, "para": pd["paras"][pi],
+        "text": pd["texts"][pi], "pi": pi, "pd": pd,
+    }, ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1202,6 +1342,245 @@ def _merge_source_revisions(
 
 
 # --------------------------------------------------------------------------- #
+# Dry-run analysis: anticipated counts, skipped items and revision conflicts
+# --------------------------------------------------------------------------- #
+CONFLICT_LABELS = {
+    "overlap-delete": "两位审阅人删除了重叠的文字",
+    "insert-in-delete": "一位审阅人在另一位删除的文字范围内插入了内容",
+    "competing-insert": "两位审阅人在同一位置插入了内容",
+}
+
+
+def _plan_source_revisions(
+    rev_entries: list[dict], base_texts: list[str], file_name: str
+) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    """Plan a source's tracked changes against the pristine base (no mutation).
+
+    Returns ``(planned_ops, inserted_paragraphs, skipped, approximate)``.
+    """
+    planned: list[dict] = []
+    inserted: list[dict] = []
+    skipped: list[dict] = []
+    approximate: list[dict] = []
+    for entry in rev_entries:
+        content = [t for t in entry["tokens"] if t["text"].strip()]
+        only_ins = bool(content) and all(t["kind"] == "ins" for t in content)
+        pi, via_post, approx = _match_entry(entry, base_texts)
+        if pi is None:
+            if only_ins and entry["post_text"].strip():
+                inserted.append(entry)
+            else:
+                skipped.append({
+                    "file": file_name,
+                    "author": content[0]["author"] if content else "",
+                    "text": entry["post_text"][:60] or entry["pre_text"][:60],
+                    "kind": "revision",
+                    "reason": "底稿中未找到对应段落",
+                })
+            continue
+        if approx or via_post:
+            approximate.append({
+                "file": file_name,
+                "kind": "revision",
+                "paragraph": pi,
+                "snippet": (base_texts[pi] or "")[:80],
+                "reason": (
+                    "底稿中未找到修订前原文，按修订后文本近似匹配"
+                    if via_post
+                    else "该段与底稿文字不完全一致，修订将按近似位置并入"
+                ),
+            })
+        ops, op_skips = _plan_rev_ops(entry, base_texts[pi])
+        for op in ops:
+            planned.append({**op, "para": pi, "file": file_name})
+        for sk in op_skips:
+            skipped.append({
+                "file": file_name,
+                "author": sk.get("author", ""),
+                "text": sk.get("text", "")[:60],
+                "kind": "revision",
+                "reason": sk.get("reason", "无法并入该修订"),
+            })
+    return planned, inserted, skipped, approximate
+
+
+def _conflict_kinds(a: dict, b: dict) -> list[str]:
+    """Return the conflict types between two planned ops (same base paragraph)."""
+    kinds: list[str] = []
+    ta, tb = a["type"], b["type"]
+    if ta == "del" and tb == "del":
+        if max(a["base"], b["base"]) < min(a["end"], b["end"]):
+            kinds.append("overlap-delete")
+    elif ta == "ins" and tb == "ins":
+        if a["base"] == b["base"]:
+            kinds.append("competing-insert")
+    else:
+        d, ins = (a, b) if ta == "del" else (b, a)
+        if d["base"] <= ins["base"] < d["end"]:
+            kinds.append("insert-in-delete")
+    return kinds
+
+
+def _detect_conflicts(planned: list[dict], base_texts: list[str]) -> list[dict]:
+    """Group overlapping / competing revisions from different source files."""
+    by_para: dict[int, list[dict]] = {}
+    for op in planned:
+        by_para.setdefault(op["para"], []).append(op)
+
+    conflicts: list[dict] = []
+    for pi in sorted(by_para):
+        ops = by_para[pi]
+        groups: dict[tuple[str, str], dict] = {}
+        for i in range(len(ops)):
+            for j in range(i + 1, len(ops)):
+                a, b = ops[i], ops[j]
+                if a["file"] == b["file"]:
+                    continue
+                kinds = _conflict_kinds(a, b)
+                if not kinds:
+                    continue
+                fa, fb = sorted((a["file"], b["file"]))
+                entry = groups.get((fa, fb))
+                if entry is None:
+                    entry = {
+                        "paragraph": pi,
+                        "snippet": (base_texts[pi] or "")[:80],
+                        "files": [fa, fb],
+                        "types": [],
+                        "authors": [],
+                        "edits": [],
+                    }
+                    groups[(fa, fb)] = entry
+                for kind in kinds:
+                    if kind not in entry["types"]:
+                        entry["types"].append(kind)
+                for op in (a, b):
+                    ed = {
+                        "file": op["file"],
+                        "author": op.get("author") or "未署名",
+                        "action": "insert" if op["type"] == "ins" else "delete",
+                        "text": op.get("text", "")[:60],
+                    }
+                    if ed not in entry["edits"]:
+                        entry["edits"].append(ed)
+                    if ed["author"] not in entry["authors"]:
+                        entry["authors"].append(ed["author"])
+        for entry in groups.values():
+            entry["types"].sort()
+            entry["message"] = "；".join(
+                CONFLICT_LABELS.get(t, t) for t in entry["types"]
+            )
+            conflicts.append(entry)
+    return conflicts
+
+
+def analyze_merge(base_path: Path, source_paths: list[Path]) -> dict:
+    """Dry-run the merge: report anticipated counts, skips and conflicts.
+
+    Nothing is written. ``conflicts`` lists pairs of source files whose tracked
+    changes overlap in the base paragraph (deleting overlapping text, inserting
+    inside another reviewer's deletion, or inserting at the same position);
+    ``warnings`` lists approximate paragraph matches; ``skippedItems`` lists
+    comments / revisions that cannot be anchored in the base.
+    """
+    base_path = Path(base_path)
+    with zipfile.ZipFile(base_path) as z:
+        entries = {
+            n: (b"" if n.endswith("/") else z.read(n)) for n in z.namelist()
+        }
+    if "word/document.xml" not in entries:
+        raise ValueError(f"不是有效的 Word 文档（缺少 word/document.xml）: {base_path.name}")
+    doc_root = ET.fromstring(entries["word/document.xml"])
+    body = doc_root.find(_q("body"))
+    if body is None:
+        body = doc_root
+    base_paras = list(_iter_paragraphs(body))
+    base_texts = [_para_plain(p) for p in base_paras]
+    extra_parts = _load_base_extra_parts(entries)
+
+    all_planned: list[dict] = []
+    warnings: list[dict] = []
+    skipped_items: list[dict] = []
+    sources_out: list[dict] = []
+    authors: list[str] = []
+    totals = {
+        "comments": 0, "revisions": 0, "insertedParagraphs": 0,
+        "approximate": 0, "skipped": 0, "authors": [],
+    }
+
+    for src in source_paths:
+        src = Path(src)
+        info = {
+            "file": src.name, "comments": 0, "revisions": 0,
+            "approximate": 0, "skipped": 0, "authors": [],
+        }
+        try:
+            rev_entries, _rev_total = _collect_source_revisions(src)
+            comments = _collect_source_comments(src)
+        except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+            info["error"] = f"无法读取文件: {exc}"
+            sources_out.append(info)
+            continue
+
+        planned, inserted, rev_skips, rev_approx = _plan_source_revisions(
+            rev_entries, base_texts, src.name
+        )
+        all_planned.extend(planned)
+        info["revisions"] = len(planned) + len(inserted)
+        totals["insertedParagraphs"] += len(inserted)
+        info["skipped"] += len(rev_skips)
+        skipped_items.extend(rev_skips)
+        warnings.extend(rev_approx)
+
+        c_approx = 0
+        for c in comments:
+            target, reason = _resolve_comment_target(c, base_paras, base_texts, extra_parts)
+            if target is None:
+                info["skipped"] += 1
+                skipped_items.append({
+                    "file": src.name, "kind": "comment", "author": c["author"],
+                    "text": c["note"][:60], "reason": reason,
+                })
+                continue
+            located = _locate_anchor_in_para(c, target["text"])
+            if located is None:
+                info["skipped"] += 1
+                skipped_items.append({
+                    "file": src.name, "kind": "comment", "author": c["author"],
+                    "text": c["note"][:60], "reason": "目标段落为空，无法定位",
+                })
+                continue
+            info["comments"] += 1
+            if located[2]:
+                c_approx += 1
+
+        info["approximate"] = len(rev_approx) + c_approx
+        info["authors"] = sorted(
+            {c["author"] for c in comments if c.get("author")}
+            | {op.get("author") for op in planned if op.get("author")}
+        )
+        for a in info["authors"]:
+            if a not in authors:
+                authors.append(a)
+        for key in ("comments", "revisions", "approximate", "skipped"):
+            totals[key] += info[key]
+        sources_out.append(info)
+
+    totals["authors"] = authors
+    conflicts = _detect_conflicts(all_planned, base_texts)
+    return {
+        "base": base_path.name,
+        "sources": sources_out,
+        "totals": totals,
+        "conflicts": conflicts,
+        "warnings": warnings[:50],
+        "warningCount": len(warnings),
+        "skippedItems": skipped_items[:50],
+        "skippedTotal": len(skipped_items),
+    }
+
+
+# --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 def merge_docx_comments(
@@ -1215,7 +1594,8 @@ def merge_docx_comments(
     base already had), ``merged``, ``approximate``, ``skipped`` (list of dicts),
     ``perFile`` (file name -> merged comment count) and ``authors``; tracked
     changes are reported via ``revMerged``, ``revInserted``, ``revDeleted``,
-    ``revSkipped`` (list of dicts) and ``revAuthors``.
+    ``revSkipped`` (list of dicts) and ``revAuthors``; revision conflicts
+    between reviewers are reported via ``conflicts`` (list of dicts).
     """
     base_path = Path(base_path)
     out_path = Path(out_path)
@@ -1239,6 +1619,7 @@ def merge_docx_comments(
         "revDeleted": 0,
         "revSkipped": [],
         "revAuthors": [],
+        "conflicts": [],
     }
 
     doc_text = entries["word/document.xml"].decode("utf-8")
@@ -1248,6 +1629,11 @@ def merge_docx_comments(
         body = doc_root
     base_paras = list(_iter_paragraphs(body))
     base_texts = [_para_plain(p) for p in base_paras]
+    extra_parts = _load_base_extra_parts(entries)
+    try:
+        stats["conflicts"] = analyze_merge(base_path, source_paths).get("conflicts", [])
+    except (OSError, ValueError, KeyError, ET.ParseError, zipfile.BadZipFile):
+        stats["conflicts"] = []
     parent_map: dict[int, ET.Element] = {
         id(ch): parent for parent in body.iter() for ch in list(parent)
     }
@@ -1318,14 +1704,14 @@ def merge_docx_comments(
             continue
 
         for c in comments:
-            pi, _ratio = _best_para_for_comment(c, base_texts)
-            if pi is None:
+            target, reason = _resolve_comment_target(c, base_paras, base_texts, extra_parts)
+            if target is None:
                 stats["skipped"].append({
                     "file": src.name, "author": c["author"], "note": c["note"][:80],
-                    "reason": "底稿中未找到对应段落",
+                    "reason": reason,
                 })
                 continue
-            located = _locate_anchor_in_para(c, base_texts[pi])
+            located = _locate_anchor_in_para(c, target["text"])
             if located is None:
                 stats["skipped"].append({
                     "file": src.name, "author": c["author"], "note": c["note"][:80],
@@ -1340,13 +1726,16 @@ def merge_docx_comments(
             end_el = ET.Element(_q("commentRangeEnd"), {_q("id"): str(cid)})
             ref_run = ET.Element(_q("r"))
             ET.SubElement(ref_run, _q("commentReference"), {_q("id"): str(cid)})
-            p = base_paras[pi]
+            p = target["para"]
             _insert_nodes(p, s, [start_el])
             _insert_nodes(p, e, [end_el, ref_run])
+            if target["owner"] == "part":
+                target["pd"]["dirty"] = True
+                target["pd"]["texts"][target["pi"]] = _para_plain(p)
 
             para_id: str | None = None
             if ex_root is not None:
-                seed = f"{src.name}|{c['author']}|{c['note']}|{c['cid']}|{pi}"
+                seed = f"{src.name}|{c['author']}|{c['note']}|{c['cid']}|{target['pi']}"
                 para_id = _new_para_id(seed, used_para_ids)
             comments_root.append(_build_comment_element(cid, c, para_id))
             if ex_root is not None and para_id:
@@ -1363,6 +1752,10 @@ def merge_docx_comments(
             if c["author"] and c["author"] not in stats["authors"]:
                 stats["authors"].append(c["author"])
         stats["perFile"][src.name] = merged_here
+
+    for name, pd in extra_parts.items():
+        if pd["dirty"]:
+            entries[name] = _serialize_preserving_ns(pd["root"], pd["text"])
 
     entries["word/document.xml"] = _serialize_preserving_ns(doc_root, doc_text)
     entries["word/comments.xml"] = _serialize_preserving_ns(
@@ -1399,6 +1792,7 @@ def merge_docx_comments(
 
 def summarize_merge(stats: dict) -> dict:
     """Compact JSON-safe summary (for the ``X-Merge-Summary`` header)."""
+    conflicts = stats.get("conflicts", []) or []
     return {
         "base": stats.get("base", ""),
         "output": stats.get("output", ""),
@@ -1413,4 +1807,6 @@ def summarize_merge(stats: dict) -> dict:
         "revDeleted": stats.get("revDeleted", 0),
         "revSkipped": len(stats.get("revSkipped", [])),
         "revAuthors": stats.get("revAuthors", []),
+        "conflicts": len(conflicts),
+        "conflictPreview": conflicts[:5],
     }

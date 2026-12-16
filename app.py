@@ -35,7 +35,7 @@ from reviewhub.audit import audit_comments
 from reviewhub.brief import build_brief, render_brief_html
 from reviewhub.compare import build_compare
 from reviewhub.diff import build_diff
-from reviewhub.docx_merge import merge_docx_comments, summarize_merge
+from reviewhub.docx_merge import analyze_merge, merge_docx_comments, summarize_merge
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import (
     SIMILAR_LEVELS,
@@ -340,6 +340,40 @@ def api_export(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename=out_path.name,
     )
+
+
+@app.get("/api/merge_preview")
+def api_merge_preview(
+    files: list[str] | None = Query(default=None),
+    base: str | None = Query(default=None),
+):
+    """Dry-run merge: anticipated comment / revision counts, skips and conflicts.
+
+    The UI calls this before merging so conflicting tracked changes (overlapping
+    deletions, insertions inside another reviewer's deletion, competing
+    insertions at the same position) are shown to the user first.
+    """
+    names = _resolve_names(files)
+    docx_names = [n for n in names if n.lower().endswith(".docx")]
+    if len(docx_names) < 2:
+        raise HTTPException(
+            status_code=400, detail="请至少勾选两份 .docx 文件（同一文档的不同审阅版本）"
+        )
+    base_name = base if base in docx_names else docx_names[0]
+    base_path = _find_file(base_name)
+    if base_path is None:
+        raise HTTPException(status_code=404, detail="底稿文件不存在")
+    source_paths = []
+    for n in docx_names:
+        if n == base_name:
+            continue
+        p = _find_file(n)
+        if p is not None:
+            source_paths.append(p)
+    try:
+        return analyze_merge(base_path, source_paths)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=400, detail=f"合并冲突分析失败: {exc}")
 
 
 @app.get("/api/merge_docx")

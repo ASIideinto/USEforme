@@ -21,6 +21,7 @@ const state = {
   audit: {},
   classifications: {},   // {file: {shapeId: category}} manual overrides
   editingShape: null,    // {page, shapeId, category, x, y} while the category popover is open
+  pendingMerge: null,    // docx names awaiting confirmation in the merge preview modal
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -1375,6 +1376,204 @@ async function jumpToAnnotation(ann) {
   else toast('未在明细中找到该条目：' + (ann.locator || ''));
 }
 
+/* ---------- merge preview / conflict prompt ---------- */
+const MERGE_CONFLICT_LABELS = {
+  'overlap-delete': '重叠删除',
+  'insert-in-delete': '删除范围内插入',
+  'competing-insert': '同位置多处插入',
+};
+
+function mergeEl(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined && text !== null) el.textContent = text;
+  return el;
+}
+
+function renderMergePreview(data) {
+  const totals = data.totals || {};
+  const conflicts = data.conflicts || [];
+  const warnings = data.warnings || [];
+  const skippedItems = data.skippedItems || [];
+  const subtitle = $('#mergeSubtitle');
+  if (subtitle) subtitle.textContent = `· 底稿：${data.base || ''}`;
+
+  const stats = $('#mergeStats');
+  if (stats) {
+    stats.innerHTML = '';
+    const addStat = (label, val, cls) => {
+      const span = mergeEl('span', cls || '');
+      span.appendChild(mergeEl('b', '', String(val)));
+      span.appendChild(document.createTextNode(' ' + label));
+      stats.appendChild(span);
+    };
+    addStat('条批注预计并入', totals.comments || 0);
+    addStat('处修订预计并入', totals.revisions || 0);
+    addStat('位审阅人', (totals.authors || []).length);
+    addStat('处修订冲突', conflicts.length, conflicts.length ? 'merge-stat-danger' : '');
+    if (totals.skipped) addStat('项预计跳过', totals.skipped, 'merge-stat-warn');
+  }
+
+  const body = $('#mergeBody');
+  if (!body) return;
+  body.innerHTML = '';
+
+  // 1) conflicts
+  const cSec = mergeEl('div', 'merge-section');
+  const cTitle = mergeEl('div', 'merge-sec-title' + (conflicts.length ? ' merge-title-danger' : ''));
+  cTitle.appendChild(mergeEl('span', '', '修订冲突'));
+  cTitle.appendChild(mergeEl('span', 'merge-count', String(conflicts.length)));
+  cSec.appendChild(cTitle);
+  if (!conflicts.length) {
+    cSec.appendChild(mergeEl('div', 'merge-ok', '未发现不同审阅人之间的修订重叠或同位置插入冲突。'));
+  } else {
+    conflicts.slice(0, 30).forEach((c) => {
+      const item = mergeEl('div', 'merge-conflict');
+      const head = mergeEl('div', 'merge-conflict-head');
+      (c.types || []).forEach((t) => head.appendChild(mergeEl('span', 'merge-badge', MERGE_CONFLICT_LABELS[t] || t)));
+      const pair = mergeEl('span', 'merge-pair');
+      (c.files || []).forEach((f, i) => {
+        if (i) pair.appendChild(document.createTextNode(' × '));
+        pair.appendChild(mergeEl('b', '', f));
+      });
+      if ((c.authors || []).length) pair.appendChild(document.createTextNode('（' + c.authors.join('、') + '）'));
+      head.appendChild(pair);
+      item.appendChild(head);
+      item.appendChild(mergeEl('div', 'merge-snippet', `第 ${(c.paragraph || 0) + 1} 段：${c.snippet || ''}`));
+      const edits = mergeEl('div', 'merge-edits');
+      (c.edits || []).forEach((ed) => {
+        const row = mergeEl('div', 'merge-edit');
+        const isIns = ed.action === 'insert';
+        row.appendChild(mergeEl('span', 'merge-edit-who', `${ed.author || '未署名'}（${ed.file || ''}）`));
+        row.appendChild(mergeEl('span', 'merge-edit-tag ' + (isIns ? 'merge-edit-insert' : 'merge-edit-delete'), isIns ? '插入' : '删除'));
+        row.appendChild(mergeEl('span', '', ed.text || ''));
+        edits.appendChild(row);
+      });
+      item.appendChild(edits);
+      cSec.appendChild(item);
+    });
+    if (conflicts.length > 30) cSec.appendChild(mergeEl('div', 'merge-more', `另有 ${conflicts.length - 30} 处冲突未列出…`));
+    cSec.appendChild(mergeEl('div', 'merge-ok', '合并仍会保留所有审阅人的修订并依次追加，请确认上方重叠/同位置修改是否需要人工复核后再继续。'));
+  }
+  body.appendChild(cSec);
+
+  // 2) approximate matches
+  if (warnings.length || (data.warningCount || 0) > warnings.length) {
+    const wSec = mergeEl('div', 'merge-section');
+    const wTitle = mergeEl('div', 'merge-sec-title merge-title-warn');
+    wTitle.appendChild(mergeEl('span', '', '近似定位提示'));
+    wTitle.appendChild(mergeEl('span', 'merge-count', String(data.warningCount || warnings.length)));
+    wSec.appendChild(wTitle);
+    warnings.forEach((w) => {
+      const item = mergeEl('div', 'merge-warn-item');
+      item.appendChild(mergeEl('span', 'merge-warn-file', w.file || ''));
+      item.appendChild(mergeEl('span', 'merge-warn-reason', w.reason || ''));
+      if (w.snippet) item.appendChild(mergeEl('span', 'merge-warn-snippet', `第 ${(w.paragraph || 0) + 1} 段：${w.snippet}`));
+      wSec.appendChild(item);
+    });
+    if ((data.warningCount || 0) > warnings.length) {
+      wSec.appendChild(mergeEl('div', 'merge-more', `另有 ${(data.warningCount || 0) - warnings.length} 条提示未列出…`));
+    }
+    body.appendChild(wSec);
+  }
+
+  // 3) skipped items
+  if (skippedItems.length || (data.skippedTotal || 0) > skippedItems.length) {
+    const sSec = mergeEl('div', 'merge-section');
+    const sTitle = mergeEl('div', 'merge-sec-title merge-title-warn');
+    sTitle.appendChild(mergeEl('span', '', '预计跳过'));
+    sTitle.appendChild(mergeEl('span', 'merge-count', String(data.skippedTotal || skippedItems.length)));
+    sSec.appendChild(sTitle);
+    skippedItems.forEach((s) => {
+      const item = mergeEl('div', 'merge-warn-item');
+      const kind = s.kind === 'comment' ? '批注' : '修订';
+      item.appendChild(mergeEl('span', 'merge-warn-file', `${s.file || ''} · ${kind}`));
+      item.appendChild(mergeEl('span', 'merge-warn-reason', s.reason || ''));
+      const txt = [s.author, s.text].filter(Boolean).join('：');
+      if (txt) item.appendChild(mergeEl('span', 'merge-warn-snippet', txt));
+      sSec.appendChild(item);
+    });
+    if ((data.skippedTotal || 0) > skippedItems.length) {
+      sSec.appendChild(mergeEl('div', 'merge-more', `另有 ${(data.skippedTotal || 0) - skippedItems.length} 项未列出…`));
+    }
+    body.appendChild(sSec);
+  }
+
+  // 4) per-source summary
+  const srcSec = mergeEl('div', 'merge-section');
+  const srcTitle = mergeEl('div', 'merge-sec-title');
+  srcTitle.appendChild(mergeEl('span', '', '各文件预计并入'));
+  srcSec.appendChild(srcTitle);
+  const table = mergeEl('table', 'merge-sources');
+  const thead = mergeEl('thead');
+  const hr = mergeEl('tr');
+  ['文件', '批注', '修订', '近似定位', '跳过', '审阅人'].forEach((h) => hr.appendChild(mergeEl('th', '', h)));
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tbody = mergeEl('tbody');
+  (data.sources || []).forEach((s) => {
+    const tr = mergeEl('tr');
+    tr.appendChild(mergeEl('td', '', s.file || ''));
+    if (s.error) {
+      const td = mergeEl('td', 'merge-src-error', s.error);
+      td.colSpan = 5;
+      tr.appendChild(td);
+    } else {
+      tr.appendChild(mergeEl('td', 'num', String(s.comments || 0)));
+      tr.appendChild(mergeEl('td', 'num', String(s.revisions || 0)));
+      tr.appendChild(mergeEl('td', 'num', String(s.approximate || 0)));
+      tr.appendChild(mergeEl('td', 'num', String(s.skipped || 0)));
+      tr.appendChild(mergeEl('td', '', (s.authors || []).join('、') || '—'));
+    }
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  srcSec.appendChild(table);
+  body.appendChild(srcSec);
+}
+
+function setMergeBusy(busy) {
+  const btn = $('#btnMergeDocx');
+  if (btn) btn.disabled = busy;
+  const confirm = $('#btnMergeConfirm');
+  if (confirm) confirm.disabled = busy;
+}
+
+async function runMergeDocx(names) {
+  if (window.__INLINE__) { toast('离线快照不含合并批注功能，请使用本地工作台服务'); return; }
+  setMergeBusy(true);
+  toast('正在合并批注与修订（以列表第一份勾选的 docx 为底稿）…');
+  let summary = null;
+  try {
+    const name = await downloadFromUrl('/api/merge_docx?' + qsFiles(names), '合并批注.docx', (res) => {
+      const h = res.headers.get('X-Merge-Summary');
+      if (!h) return;
+      try {
+        const bin = atob(h);
+        const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+        summary = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+      } catch (_) {}
+    });
+    if (summary) {
+      const skipped = summary.skipped ? `，跳过 ${summary.skipped} 条批注` : '';
+      const approx = summary.approximate ? `（其中 ${summary.approximate} 条定位到整段）` : '';
+      const existing = summary.existing ? `＋底稿原有 ${summary.existing} 条` : '';
+      const rev = summary.revMerged
+        ? `，并入修订 ${summary.revMerged} 处（+${summary.revInserted || 0}/-${summary.revDeleted || 0}）`
+        : '';
+      const revSkip = summary.revSkipped ? `，修订跳过 ${summary.revSkipped} 处` : '';
+      const conflict = summary.conflicts ? `，含 ${summary.conflicts} 处修订冲突` : '';
+      toast(`已合并 ${summary.merged} 条批注${approx}${existing}${skipped}${rev}${revSkip}${conflict} → ${name}`);
+    } else {
+      toast('已导出：' + name);
+    }
+  } catch (e) {
+    toast('合并失败：' + e.message);
+  } finally {
+    setMergeBusy(false);
+  }
+}
+
 /* ---------- events ---------- */
 function bindEvents() {
   $('#btnUpload').addEventListener('click', () => $('#fileInput').click());
@@ -1509,36 +1708,49 @@ function bindEvents() {
     const names = selectedNames().filter(n => /\.docx$/i.test(n));
     if (names.length < 2) { toast('请至少勾选两份 .docx 文件（同一文档的不同审阅版本）'); return; }
     if (btnMergeDocx.disabled) return;
-    btnMergeDocx.disabled = true;
-    toast('正在合并批注与修订（以列表第一份勾选的 docx 为底稿）…');
-    let summary = null;
+    setMergeBusy(true);
+    let preview;
     try {
-      const name = await downloadFromUrl('/api/merge_docx?' + qsFiles(names), '合并批注.docx', (res) => {
-        const h = res.headers.get('X-Merge-Summary');
-        if (!h) return;
-        try {
-          const bin = atob(h);
-          const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
-          summary = JSON.parse(new TextDecoder('utf-8').decode(bytes));
-        } catch (_) {}
-      });
-      if (summary) {
-        const skipped = summary.skipped ? `，跳过 ${summary.skipped} 条批注` : '';
-        const approx = summary.approximate ? `（其中 ${summary.approximate} 条定位到整段）` : '';
-        const existing = summary.existing ? `＋底稿原有 ${summary.existing} 条` : '';
-        const rev = summary.revMerged
-          ? `，并入修订 ${summary.revMerged} 处（+${summary.revInserted || 0}/-${summary.revDeleted || 0}）`
-          : '';
-        const revSkip = summary.revSkipped ? `，修订跳过 ${summary.revSkipped} 处` : '';
-        toast(`已合并 ${summary.merged} 条批注${approx}${existing}${skipped}${rev}${revSkip} → ${name}`);
-      } else {
-        toast('已导出：' + name);
-      }
+      toast('正在检查合并冲突…');
+      preview = await api('/api/merge_preview?' + qsFiles(names));
     } catch (e) {
-      toast('合并失败：' + e.message);
-    } finally {
-      btnMergeDocx.disabled = false;
+      setMergeBusy(false);
+      toast('检查合并冲突失败：' + e.message);
+      return;
     }
+    const hasIssues = (preview.conflicts || []).length
+      || (preview.warnings || []).length
+      || (preview.warningCount || 0)
+      || (preview.skippedItems || []).length
+      || (preview.skippedTotal || 0);
+    if (!hasIssues) {
+      await runMergeDocx(names);
+      return;
+    }
+    state.pendingMerge = names;
+    setMergeBusy(false);
+    renderMergePreview(preview);
+    const modal = $('#mergeModal');
+    if (modal) modal.hidden = false;
+  });
+  const btnMergeCancel = $('#btnMergeCancel');
+  if (btnMergeCancel) btnMergeCancel.addEventListener('click', () => {
+    const modal = $('#mergeModal');
+    if (modal) modal.hidden = true;
+    state.pendingMerge = null;
+  });
+  const btnMergeConfirm = $('#btnMergeConfirm');
+  if (btnMergeConfirm) btnMergeConfirm.addEventListener('click', async () => {
+    const names = state.pendingMerge;
+    const modal = $('#mergeModal');
+    if (modal) modal.hidden = true;
+    state.pendingMerge = null;
+    if (!names || names.length < 2) return;
+    await runMergeDocx(names);
+  });
+  const mergeModal = $('#mergeModal');
+  if (mergeModal) mergeModal.addEventListener('click', (ev) => {
+    if (ev.target === mergeModal) { mergeModal.hidden = true; state.pendingMerge = null; }
   });
 
   document.querySelectorAll('.filters .chip').forEach((chip) => {

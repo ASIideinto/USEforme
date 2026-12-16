@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import app as app_module
 from _fixtures import TempDirCase, W_NS
 from reviewhub.docx_extract import load_docx
-from reviewhub.docx_merge import merge_docx_comments
+from reviewhub.docx_merge import analyze_merge, merge_docx_comments
 
 W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
 W15_NS = "http://schemas.microsoft.com/office/word/2012/wordml"
@@ -65,12 +65,13 @@ def _para_xml(idx: int, para, annotations: list[dict]) -> str:
 
 def build_docx(
     path: Path, paragraphs, annotations=(), *, with_comments=None,
-    with_extended=False, body_inner=None,
+    with_extended=False, body_inner=None, extra_parts=None,
 ) -> Path:
     """Write a minimal .docx with optional comment markers + comments part.
 
     *body_inner* replaces the generated body XML (used for raw tracked-change
     fixtures); *annotations* still drives the ``word/comments.xml`` part.
+    *extra_parts* maps zip part names (e.g. ``word/header1.xml``) to XML text.
     """
     annotations = list(annotations)
     if with_comments is None:
@@ -148,6 +149,8 @@ def build_docx(
         + "</Types>"
     )
     parts["[Content_Types].xml"] = ct_xml.encode("utf-8")
+    for name, content in (extra_parts or {}).items():
+        parts[name] = content.encode("utf-8") if isinstance(content, str) else content
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -175,9 +178,16 @@ def read_comments(path: Path) -> dict[str, dict]:
 
 def anchored_texts(path: Path) -> dict[str, str]:
     """Return {comment_id: visible text inside its comment range}."""
+    return anchored_texts_in_part(path, "word/document.xml")
+
+
+def anchored_texts_in_part(path: Path, part: str) -> dict[str, str]:
+    """Like :func:`anchored_texts` but for any part (header/footer/footnotes)."""
     with zipfile.ZipFile(path) as z:
-        root = ET.fromstring(z.read("word/document.xml"))
-    body = root.find(_q("body"))
+        root = ET.fromstring(z.read(part))
+    body = root.find(_q("body")) if part == "word/document.xml" else None
+    if body is None:
+        body = root
     active: set[str] = set()
     texts: dict[str, str] = {}
 
@@ -623,6 +633,230 @@ class MergeRevisionsCase(TempDirCase):
             return z.read("word/document.xml").decode("utf-8")
 
 
+class MergeConflictsCase(TempDirCase):
+    PARAS = MergeDocxCase.PARAS
+
+    def _base(self) -> Path:
+        return build_docx(self.tmp / "base.docx", self.PARAS, [], with_comments=False)
+
+    def _doc(self, name: str, p1_inner: str) -> Path:
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(p1_inner)
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        return build_docx(self.tmp / name, [], [], body_inner=body)
+
+    def test_overlapping_deletions_conflict(self):
+        base = self._base()
+        r1 = self._doc("r1.docx", _run_xml_ws("第二段") + _del_xml("需要", "甲", 1) + _run_xml_ws("核对。"))
+        r2 = self._doc("r2.docx", _run_xml_ws("第二段需") + _del_xml("要核", "乙", 2) + _run_xml_ws("对。"))
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [r1, r2], out)
+
+        self.assertEqual(len(stats["conflicts"]), 1)
+        c = stats["conflicts"][0]
+        self.assertEqual(c["paragraph"], 1)
+        self.assertEqual(sorted(c["files"]), ["r1.docx", "r2.docx"])
+        self.assertIn("overlap-delete", c["types"])
+        self.assertEqual(sorted(c["authors"]), ["乙", "甲"])
+        self.assertIn("重叠", c["message"])
+        self.assertIn("第二段需要核对", c["snippet"])
+
+    def test_insert_inside_other_reviewers_deletion_conflicts(self):
+        base = self._base()
+        r1 = self._doc("r1.docx", _run_xml_ws("第二段") + _del_xml("需要", "甲", 1) + _run_xml_ws("核对。"))
+        r2 = self._doc("r2.docx", _run_xml_ws("第二段") + _ins_xml("必须", "乙", 2) + _run_xml_ws("需要核对。"))
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [r1, r2], out)
+
+        self.assertEqual(len(stats["conflicts"]), 1)
+        c = stats["conflicts"][0]
+        self.assertIn("insert-in-delete", c["types"])
+        actions = {(e["author"], e["action"], e["text"]) for e in c["edits"]}
+        self.assertIn(("甲", "delete", "需要"), actions)
+        self.assertIn(("乙", "insert", "必须"), actions)
+
+    def test_competing_insertions_at_same_position_conflict(self):
+        base = self._base()
+        r1 = self._doc("r1.docx", _run_xml_ws("第二段需要") + _ins_xml("仔细", "甲", 1) + _run_xml_ws("核对。"))
+        r2 = self._doc("r2.docx", _run_xml_ws("第二段需要") + _ins_xml("认真", "乙", 2) + _run_xml_ws("核对。"))
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [r1, r2], out)
+
+        self.assertEqual(len(stats["conflicts"]), 1)
+        self.assertIn("competing-insert", stats["conflicts"][0]["types"])
+        texts = {(e["author"], e["text"]) for e in stats["conflicts"][0]["edits"]}
+        self.assertEqual(texts, {("甲", "仔细"), ("乙", "认真")})
+
+    def test_independent_edits_in_same_paragraph_do_not_conflict(self):
+        base = self._base()
+        r1 = self._doc("r1.docx", _run_xml_ws("第二段") + _del_xml("需要", "甲", 1) + _run_xml_ws("核对。"))
+        r2 = self._doc("r2.docx", _run_xml_ws("第二段需要核对") + _del_xml("。", "乙", 2))
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [r1, r2], out)
+        self.assertEqual(stats["conflicts"], [])
+        self.assertEqual(stats["revDeleted"], 2)
+
+    def test_analyze_merge_reports_counts_warnings_and_conflicts(self):
+        base = self._base()
+        r1 = self._doc("r1.docx", _run_xml_ws("第二段") + _del_xml("需要", "甲", 1) + _run_xml_ws("核对。"))
+        r2 = self._doc("r2.docx", _run_xml_ws("第二段需") + _del_xml("要核", "乙", 2) + _run_xml_ws("对。"))
+        result = analyze_merge(base, [r1, r2])
+
+        self.assertEqual(result["base"], "base.docx")
+        self.assertEqual(len(result["sources"]), 2)
+        self.assertEqual(result["sources"][0]["revisions"], 1)
+        self.assertEqual(sorted(result["sources"][0]["authors"]), ["甲"])
+        self.assertEqual(result["totals"]["revisions"], 2)
+        self.assertEqual(sorted(result["totals"]["authors"]), ["乙", "甲"])
+        self.assertEqual(len(result["conflicts"]), 1)
+        self.assertEqual(result["conflicts"][0]["types"], ["overlap-delete"])
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(result["skippedItems"], [])
+        self.assertEqual(result["skippedTotal"], 0)
+
+    def test_analyze_merge_flags_approximate_paragraph_and_missing_paragraph(self):
+        base = build_docx(
+            self.tmp / "base.docx",
+            ["第一段内容。", "本实验要求在规定时间内完成。", "第三段结束。"],
+            [],
+            with_comments=False,
+        )
+        changed = (
+            _run_xml_ws("本实验要求在规定时间内独立")
+            + _ins_xml("自行", "甲", 2)
+            + _run_xml_ws("完成。")
+        )
+        body_changed = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(changed)
+            + _p_xml(_run_xml_ws("第三段结束。"))
+            + _p_xml(_run_xml_ws("完全无关的段落。") + _del_xml("无关", "甲", 3))
+        )
+        r = build_docx(self.tmp / "r.docx", [], body_inner=body_changed)
+        result = analyze_merge(base, [r])
+
+        self.assertEqual(result["totals"]["revisions"], 1)
+        self.assertEqual(result["totals"]["skipped"], 1)
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("不完全一致", result["warnings"][0]["reason"])
+        self.assertEqual(result["skippedItems"][0]["kind"], "revision")
+        self.assertIn("未找到", result["skippedItems"][0]["reason"])
+        self.assertEqual(result["conflicts"], [])
+
+
+def _hdr_xml(inner: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:hdr xmlns:w="{W_NS}">{inner}</w:hdr>'
+    )
+
+
+def _footnotes_xml(inner: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:footnotes xmlns:w="{W_NS}">{inner}</w:footnotes>'
+    )
+
+
+def _comment_marked_para(text: str, start: int, end: int, cid: int = 0) -> str:
+    return (
+        "<w:p>"
+        + (f"<w:r><w:t>{escape(text[:start])}</w:t></w:r>" if start > 0 else "")
+        + f'<w:commentRangeStart w:id="{cid}"/>'
+        + f'<w:r><w:t xml:space="preserve">{escape(text[start:end])}</w:t></w:r>'
+        + f'<w:commentRangeEnd w:id="{cid}"/>'
+        + f'<w:r><w:commentReference w:id="{cid}"/></w:r>'
+        + (f"<w:r><w:t>{escape(text[end:])}</w:t></w:r>" if end < len(text) else "")
+        + "</w:p>"
+    )
+
+
+class MergeExtraPartsCase(TempDirCase):
+    PARAS = MergeDocxCase.PARAS
+
+    def test_header_comment_is_merged_into_base_header(self):
+        base = build_docx(
+            self.tmp / "base.docx", self.PARAS, [], with_comments=False,
+            extra_parts={"word/header1.xml": _hdr_xml(_p_xml(_run_xml_ws("页眉说明文字。")))},
+        )
+        src = build_docx(
+            self.tmp / "r.docx", [], annotations=[{"id": 0, "author": "甲", "note": "页眉意见"}],
+            extra_parts={
+                "word/header1.xml": _hdr_xml(_comment_marked_para("页眉说明文字。", 0, 4, 0)),
+            },
+        )
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["merged"], 1)
+        self.assertEqual(stats["approximate"], 0)
+        self.assertEqual(stats["skipped"], [])
+        self.assertEqual(paragraph_texts(out), self.PARAS)
+        self.assertEqual(anchored_texts_in_part(out, "word/header1.xml")["0"], "页眉说明")
+        self.assertEqual(read_comments(out)["0"]["note"], "页眉意见")
+
+    def test_footnote_comment_is_merged_into_base_footnotes(self):
+        note_xml = '<w:footnote w:id="1">' + _p_xml(_run_xml_ws("脚注内容说明。")) + "</w:footnote>"
+        base = build_docx(
+            self.tmp / "base.docx", self.PARAS, [], with_comments=False,
+            extra_parts={"word/footnotes.xml": _footnotes_xml(note_xml)},
+        )
+        src_note = (
+            '<w:footnote w:id="1">'
+            + _comment_marked_para("脚注内容说明。", 0, 4, 0)
+            + "</w:footnote>"
+        )
+        src = build_docx(
+            self.tmp / "r.docx", [], annotations=[{"id": 0, "author": "乙", "note": "脚注意见"}],
+            extra_parts={"word/footnotes.xml": _footnotes_xml(src_note)},
+        )
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["merged"], 1)
+        self.assertEqual(stats["skipped"], [])
+        self.assertEqual(anchored_texts_in_part(out, "word/footnotes.xml")["0"], "脚注内容")
+        self.assertEqual(read_comments(out)["0"]["note"], "脚注意见")
+
+    def test_header_comment_skipped_when_base_has_no_header_part(self):
+        base = build_docx(self.tmp / "base.docx", self.PARAS, [], with_comments=False)
+        src = build_docx(
+            self.tmp / "r.docx", [], annotations=[{"id": 0, "author": "甲", "note": "页眉意见"}],
+            extra_parts={
+                "word/header1.xml": _hdr_xml(_comment_marked_para("页眉说明文字。", 0, 4, 0)),
+            },
+        )
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["merged"], 0)
+        self.assertEqual(len(stats["skipped"]), 1)
+        self.assertIn("页眉", stats["skipped"][0]["reason"])
+
+    def test_header_comment_does_not_fall_back_to_body(self):
+        # Same text exists in body and header of the base: a header comment must
+        # anchor to the header, not to the body paragraph.
+        base = build_docx(
+            self.tmp / "base.docx", self.PARAS, [], with_comments=False,
+            extra_parts={"word/header1.xml": _hdr_xml(_p_xml(_run_xml_ws("第一段内容。")))},
+        )
+        src = build_docx(
+            self.tmp / "r.docx", [], annotations=[{"id": 0, "author": "甲", "note": "页眉同文意见"}],
+            extra_parts={
+                "word/header1.xml": _hdr_xml(_comment_marked_para("第一段内容。", 0, 3, 0)),
+            },
+        )
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["merged"], 1)
+        self.assertEqual(anchored_texts_in_part(out, "word/header1.xml")["0"], "第一段")
+        self.assertNotIn("0", anchored_texts(out))
+        self.assertEqual(paragraph_texts(out), self.PARAS)
+
+
 class MergeApiCase(TempDirCase):
     def setUp(self):
         super().setUp()
@@ -710,6 +944,40 @@ class MergeApiCase(TempDirCase):
             paragraph_texts(downloaded),
             ["第一段内容。", "第二段必须核对。", "第三段结束。"],
         )
+
+    def test_merge_preview_endpoint_reports_conflicts(self):
+        def body(p1_inner: str) -> str:
+            return (
+                _p_xml(_run_xml_ws("第一段内容。"))
+                + _p_xml(p1_inner)
+                + _p_xml(_run_xml_ws("第三段结束。"))
+            )
+        c1 = body(_run_xml_ws("第二段") + _del_xml("需要", "甲", 1) + _run_xml_ws("核对。"))
+        c2 = body(_run_xml_ws("第二段需") + _del_xml("要核", "乙", 2) + _run_xml_ws("对。"))
+        build_docx(self.samples / "c1.docx", [], [], body_inner=c1)
+        build_docx(self.samples / "c2.docx", [], [], body_inner=c2)
+
+        r = self.client.get("/api/merge_preview?files=base.docx&files=c1.docx&files=c2.docx")
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertEqual(data["base"], "base.docx")
+        self.assertEqual(len(data["conflicts"]), 1)
+        self.assertEqual(data["conflicts"][0]["types"], ["overlap-delete"])
+        self.assertEqual(sorted(data["conflicts"][0]["authors"]), ["乙", "甲"])
+        self.assertEqual(data["totals"]["revisions"], 2)
+        self.assertEqual(len(data["sources"]), 2)
+
+        r2 = self.client.get("/api/merge_docx?files=base.docx&files=c1.docx&files=c2.docx")
+        self.assertEqual(r2.status_code, 200)
+        summary = json.loads(base64.b64decode(r2.headers["x-merge-summary"]).decode("utf-8"))
+        self.assertEqual(summary["conflicts"], 1)
+        self.assertEqual(len(summary["conflictPreview"]), 1)
+
+    def test_merge_preview_requires_two_docx(self):
+        for qs in ("files=base.docx", "files=base.docx&files=missing.eddx"):
+            r = self.client.get("/api/merge_preview?" + qs)
+            self.assertEqual(r.status_code, 400, qs)
+            self.assertIn(".docx", r.json()["detail"])
 
     def test_merge_endpoint_requires_two_docx(self):
         for qs in ("files=base.docx", "files=base.docx&files=missing.eddx",

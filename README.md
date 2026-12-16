@@ -14,9 +14,9 @@
 | Word 修订 | 修订模式（`w:ins`/`w:del`）抽取 + 标记/原稿/终稿三视图 |
 | 多人对比 | 多份 Word 段落对齐对比，快速找出「多人共同关注」段落 |
 | 导出 | Excel 汇总 / 离线单文件 HTML 工作台 / 审阅简报，均支持脱敏 |
-| 工程化 | `start.bat` 一键启动 + 125 项 `unittest` 回归测试 |
+| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + 143 项 `unittest` 回归测试 |
 
-**当前状态**：功能已完整落地，125 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
+**当前状态**：功能已完整落地，143 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
 
 ## 功能
 
@@ -68,9 +68,11 @@
   - 其余文件的每条批注按「段落文本精确匹配 → 相似度模糊匹配（≥0.75）→ 用批注锚定文字反查段落」重新定位到底稿：在对应文字处拆分 run 并插入 `w:commentRangeStart` / `w:commentRangeEnd` / `w:commentReference`，分配新的批注 ID，保留原作者、时间与批注内容（含多段批注）
   - **修订（插入/删除）一并并入**：以源文档「修订前文本」对齐底稿段落，段内插入写成 `w:ins`、删除写成 `w:del`（run 内 `w:t` 转 `w:delText`），保留原作者/时间并分配新的修订 ID（不与底稿已有 ID 冲突）；纯插入的新段落自动追加到相邻段落之后；整段删除（含段落标记 `w:pPr/w:rPr/w:del`）也会保留段落标记删除
   - 锚定文字按「精确查找 → 忽略空白查找 → 退回整段（标记为近似定位）」三级降级；底稿中完全找不到段落的批注/修订会被跳过并在返回摘要中计数
+  - **页眉 / 页脚 / 脚注 / 尾注批注**也会并入：按「部件类型一致」找到底稿对应的页眉/页脚/脚注部件及匹配段落，再插入批注锚点；底稿没有对应部件或段落时跳过并说明原因，不会误锚定到正文
+  - **合并前冲突提示**（`/api/merge_preview`）：点击「合并批注·修订」先做一次 dry-run 分析，若发现两位审阅人删除重叠文字（`overlap-delete`）、在他人删除范围内插入（`insert-in-delete`）或同位置插入不同内容（`competing-insert`），以及近似定位/预计跳过项，会弹出确认框列出冲突段落、涉及文件与修改内容；确认后才真正合并，无冲突/无提示时直接合并
   - 底稿原本没有批注时自动创建 `word/comments.xml` 并补齐关系条目与 `[Content_Types].xml` 声明；底稿带 `word/commentsExtended.xml`（Word 2013+/WPS）时同步生成 `w14:paraId` 与 `w15:commentEx` 条目
-  - 返回合并后的 `.docx` 下载，响应头 `X-Merge-Summary` 携带 Base64(JSON) 摘要（批注并入条数 / 底稿原有条数 / 近似定位数 / 跳过数 / 各文件条数 / 新加入的审阅人 / 修订并入数、插入数、删除数、修订跳过数与修订作者）
-  - 局限：不合并格式修订（`rPrChange`）、移动（`moveFrom` 按删除处理）与表格级修订，不合并其他文件里的正文改动；不处理页眉页脚/脚注中的批注
+  - 返回合并后的 `.docx` 下载，响应头 `X-Merge-Summary` 携带 Base64(JSON) 摘要（批注并入条数 / 底稿原有条数 / 近似定位数 / 跳过数 / 各文件条数 / 新加入的审阅人 / 修订并入数、插入数、删除数、修订跳过数 / 修订冲突数与冲突摘要）
+  - 局限：不合并格式修订（`rPrChange`）、移动（`moveFrom` 按删除处理）与表格级修订，不合并其他文件里的正文改动；页眉/页脚/脚注只合并批注不合并其中的修订
 - 统一记录模型与 `extract_file()` 分发器覆盖 `.eddx` / `.docx` / `.pdf` 三种格式
 
 ## 运行
@@ -84,12 +86,19 @@ python app.py --open         # 启动后自动用默认浏览器打开
 
 Windows 下可直接双击 `start.bat`：自动检查 Python 与依赖（缺失时按 `requirements.txt` 安装）、启动服务并打开浏览器；若工作台已在 8000 端口运行，则直接打开浏览器而不会重复启动。
 
+同步离线包与内网 ZIP（每次改动后运行）：
+
+```bash
+python scripts/sync_bundle.py --check   # 只检查工作区与离线包是否一致，有差异时退出码 1
+python scripts/sync_bundle.py           # 同步 app.py / README.md / reviewhub/*.py / static/* 并重建 ZIP
+```
+
 浏览器打开 http://127.0.0.1:8000 。
 
 - 把待处理的文件放进 `samples/real/`，或直接在页面右上角「上传文件」
 - 勾选多个文件 → 右侧汇总明细 → 「导出 Excel」/「导出离线 HTML」/「导出简报」；需要对外分发时勾选右上角「导出脱敏」
 - 勾选至少两份 Word 文档 → 右上角「对比审阅」（或 URL 加 `?compare=1` 自动打开对比）
-- 勾选同一文档的多份带批注/修订 Word 版本 → 右上角「合并批注·修订」→ 下载合并后的 `.docx`（底稿 = 列表第一份勾选的 docx）
+- 勾选同一文档的多份带批注/修订 Word 版本 → 右上角「合并批注·修订」→ 下载合并后的 `.docx`（底稿 = 列表第一份勾选的 docx）；有修订冲突/近似定位/跳过项时会先弹出确认框展示明细，确认后合并
 - 导出由前端 `fetch` 拉取完整文件后再以 blob 下载（空响应或网络中断自动重试一次）；服务端每次导出生成唯一文件名（同一秒内重复导出追加 `_2`、`_3`… 后缀），并发导出不会互相覆盖
 - Excel 里的跳转链接需要工作台处于运行状态；离线 HTML 快照内的定位不依赖服务
 
@@ -109,7 +118,8 @@ python -m unittest discover -s tests -v
 - `tests/test_compare.py`：段落对齐（相同 / 替换 / 插入 / 仅单侧有段落）、相似度配对、批注/标红/修订挂载、多人关注与文本差异统计、需至少两份 docx
 - `tests/test_brief.py`：审阅简报（totals / 文件行 / 审阅人汇总 / 相似与重复聚类 / 多人关注段落 / HTML 区块与转义 / JSON 序列化）
 - `tests/test_api.py`：FastAPI 路由回归（health / files / extract / preview / compare / export / export_html / brief / brief_html / upload / 脱敏 / 错误响应），用 `fastapi.testclient.TestClient` 与合成夹具，不依赖真实样本（需 `httpx`）
-- `tests/test_docx_merge.py`：合并批注与修订 docx（多审阅人合并、底稿无批注时补建 comments 部件/关系/内容类型、保留底稿批注与 commentsExtended、跨多 run 拆分锚定、模糊匹配与整段回退、跳过找不到段落的批注、修订插入内的批注、段内插入/删除、同段多处修订、纯插入新段落、整段删除含段落标记、修订 ID 去重、找不到段落的修订跳过、接口摘要头与 400 校验）
+- `tests/test_docx_merge.py`：合并批注与修订 docx（多审阅人合并、底稿无批注时补建 comments 部件/关系/内容类型、保留底稿批注与 commentsExtended、跨多 run 拆分锚定、模糊匹配与整段回退、跳过找不到段落的批注、修订插入内的批注、段内插入/删除、同段多处修订、纯插入新段落、整段删除含段落标记、修订 ID 去重、找不到段落的修订跳过、重叠删除/删除范围内插入/同位置插入冲突检测、独立修改不误报、dry-run 分析、页眉/脚注批注并入与缺部件跳过、接口摘要含冲突数与 400 校验）
+- `tests/test_sync_bundle.py`：离线包同步脚本（源文件筛选排除 `__pycache__`/`.pyc`、`--check` 只读检测、复制并保留离线包专有文件、ZIP 重建与校验、`--no-zip`、CLI 退出码）
 - `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
 ## 目录结构
@@ -125,7 +135,9 @@ reviewhub/
   html_export.py            离线单文件 HTML 工作台快照（内联记录 / 预览 / PDF 页面图 / Excel / 对比）
   compare.py                多人审阅对比（docx 段落对齐 + 逐段标注挂载）
   brief.py                  审阅简报（结构化汇总 + 单页 HTML 渲染）
-  docx_merge.py             合并多份 docx 的批注与修订到同一份 docx（重锚定 + 部件写入）
+  docx_merge.py             合并多份 docx 的批注与修订到同一份 docx（重锚定 + 部件写入 + 冲突分析）
+scripts/
+  sync_bundle.py            同步工作区源码到离线包并重建/校验内网离线版 ZIP（支持 --check）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
 tests/

@@ -299,6 +299,8 @@ button { font-family: inherit; cursor: pointer; }
 .compare-title { font-size: 15px; font-weight: 700; margin-bottom: 5px; }
 .compare-stats { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .compare-stats b { color: var(--text); }
+.compare-stats .merge-stat-danger b { color: #b42318; }
+.compare-stats .merge-stat-warn b { color: #b45309; }
 .compare-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .compare-filters { display: flex; gap: 6px; flex-wrap: wrap; }
 .compare-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 0 12px; }
@@ -353,6 +355,55 @@ button { font-family: inherit; cursor: pointer; }
 .cmp-anno-red { background: var(--red-soft); border-color: #fecaca; color: #b42318; }
 .cmp-anno-revision { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
 .cmp-anno-dup { margin-left: 6px; font-size: 11px; color: #b45309; font-weight: 700; }
+
+/* merge preview modal */
+.merge-modal {
+  width: min(920px, 94vw); max-height: 90vh;
+  background: var(--panel); border-radius: 14px; box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.merge-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 14px; }
+.merge-section { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.merge-sec-title {
+  display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+  font-size: 13px; font-weight: 700; background: #f8fafc; border-bottom: 1px solid var(--border);
+}
+.merge-title-danger { background: #fef2f2; color: #b42318; }
+.merge-title-warn { background: #fffbeb; color: #b45309; }
+.merge-sec-title .merge-count { font-weight: 700; }
+.merge-ok { color: #047857; font-size: 12.5px; padding: 10px 12px; }
+.merge-conflict { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.merge-conflict:last-child { border-bottom: none; }
+.merge-conflict-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.merge-badge {
+  font-size: 11px; border-radius: 5px; padding: 1px 7px; white-space: nowrap;
+  background: #fee2e2; border: 1px solid #fecaca; color: #b91c1c; font-weight: 600;
+}
+.merge-pair { font-size: 12px; color: var(--muted); }
+.merge-pair b { color: var(--text); font-weight: 600; }
+.merge-snippet {
+  font-family: "SimSun", "Songti SC", "Microsoft YaHei", serif; font-size: 12.5px;
+  line-height: 1.75; color: var(--text); background: #fbfcfe; border-radius: 6px; padding: 4px 8px;
+  word-break: break-word; white-space: pre-wrap;
+}
+.merge-edits { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.merge-edit { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; word-break: break-word; }
+.merge-edit-tag { font-size: 11px; border-radius: 4px; padding: 0 5px; white-space: nowrap; border: 1px solid; }
+.merge-edit-insert { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.merge-edit-delete { background: #fef2f2; border-color: #fecaca; color: #b91c1c; text-decoration: line-through; }
+.merge-edit-who { color: var(--muted); }
+.merge-warn-item { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.7; }
+.merge-warn-item:last-child { border-bottom: none; }
+.merge-warn-file { font-weight: 600; margin-right: 6px; }
+.merge-warn-reason { color: #b45309; }
+.merge-warn-snippet { color: var(--muted); font-family: "SimSun", "Songti SC", "Microsoft YaHei", serif; display: block; margin-top: 2px; }
+.merge-sources { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.merge-sources th, .merge-sources td { padding: 7px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+.merge-sources th { background: #f8fafc; font-weight: 600; color: var(--muted); }
+.merge-sources tr:last-child td { border-bottom: none; }
+.merge-sources td.num { font-variant-numeric: tabular-nums; }
+.merge-sources .merge-src-error { color: #b42318; }
+.merge-more { padding: 7px 12px; color: var(--muted); font-size: 11.5px; }
 
 /* text diff modal */
 .diff-modal {
