@@ -308,7 +308,9 @@ function renderPreview(name) {
     const pageW = maxX - minX + pad * 2;
     const pageH = maxY - minY + pad * 2;
     const availW = Math.max(320, wrap.clientWidth - 44);
-    const fit = Math.max(0.12, Math.min(1.6, Math.log10(1 + availW / pageW) > 0.7 ? 0.75 : availW / pageW));
+    // 大画布（如思维导图）若按宽度硬缩到极小，文字会挤成一团无法辨认。
+    // 因此设一个可读性下限，超出部分交给 preview-wrap 滚动 + 用户缩放。
+    const fit = Math.max(0.35, Math.min(1.6, availW / pageW));
     state.autoScale = fit;
     const scale = fit * state.zoom;
     $('#zoomLabel').textContent = Math.round(scale * 100) + '%';
@@ -557,7 +559,8 @@ function renderRunsInto(el, blocks, opts = {}) {
     maxSize = Math.max(maxSize, r.size || 10);
   })));
   if (maxSize > 0 && opts.maxFont) {
-    el.style.fontSize = Math.max(7, Math.min(opts.maxFont, maxSize * state.autoScale * state.zoom * 1.12)) + 'px';
+    // 字号下限提到 10px，避免大画布缩放后中文挤到看不清（"缩成一团"）。
+    el.style.fontSize = Math.max(10, Math.min(opts.maxFont, maxSize * state.autoScale * state.zoom * 1.12)) + 'px';
   }
   for (const paras of blocks) {
     for (const para of paras) {

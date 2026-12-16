@@ -131,7 +131,7 @@ button { font-family: inherit; cursor: pointer; }
 .page-canvas svg.connectors { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .node {
   position: absolute; display: flex; align-items: center; justify-content: center;
-  overflow: hidden; white-space: pre-wrap; line-height: 1.32; word-break: break-word;
+  overflow: hidden; white-space: pre-wrap; line-height: 1.4; word-break: break-word;
   cursor: pointer; transition: box-shadow 0.12s, outline-color 0.12s;
   outline: 2px solid transparent; outline-offset: 2px;
 }
