@@ -19,8 +19,21 @@ paragraph / phrase of the base document:
    entry with a generated ``w14:paraId`` is added as well.
 
 Comments whose paragraph cannot be found in the base are skipped and reported
-in the returned stats. Only comments are merged; other reviewers' tracked
-changes (insertions / deletions) are not merged into the base.
+in the returned stats. Tracked changes (``w:ins`` / ``w:del``) made by the
+other reviewers are merged as well:
+
+* in-paragraph insertions / deletions are re-located in the matching base
+  paragraph (using the source's pre-revision text as the alignment key), then
+  written as ``w:ins`` / ``w:del`` (deleted runs get ``w:delText``) carrying
+  the original author/date;
+* paragraphs that exist only as pure tracked insertions are appended after
+  (or before) the neighbouring base paragraph as a new ``<w:p>`` whose runs
+  sit inside ``w:ins``;
+* paragraphs deleted as a whole also get the paragraph mark deleted
+  (``w:pPr/w:rPr/w:del``) when the source deleted the paragraph mark.
+
+Move revisions, formatting (``rPrChange``) and table-level revisions are not
+merged.
 """
 from __future__ import annotations
 
@@ -551,6 +564,644 @@ def _ensure_content_type(ct_xml: str, part: str, content_type: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Tracked changes (w:ins / w:del)
+# --------------------------------------------------------------------------- #
+_REV_KIND = {"ins": "ins", "moveTo": "ins", "del": "del", "moveFrom": "del"}
+_AUX_TAGS = {
+    _q(t)
+    for t in (
+        "commentRangeStart",
+        "commentRangeEnd",
+        "commentReference",
+        "bookmarkStart",
+        "bookmarkEnd",
+        "proofErr",
+        "lastRenderedPageBreak",
+    )
+}
+
+
+def _find_parent(root: ET.Element, target: ET.Element) -> ET.Element | None:
+    for parent in root.iter():
+        for child in list(parent):
+            if child is target:
+                return parent
+    return None
+
+
+def _find_all(hay: str, needle: str) -> list[int]:
+    out: list[int] = []
+    if not needle:
+        return out
+    start = 0
+    while True:
+        i = hay.find(needle, start)
+        if i == -1:
+            break
+        out.append(i)
+        start = i + 1
+    return out
+
+
+def _para_tokens(p: ET.Element) -> tuple[list[dict], dict | None]:
+    """Return ``(tokens, paragraph_mark_revision)`` for paragraph *p*.
+
+    Tokens are ``{"kind": "normal"|"ins"|"del", "text", "author", "date"}`` in
+    document order; adjacent tokens with the same kind/author/date are merged.
+    """
+    tokens: list[dict] = []
+    mark: dict | None = None
+    ppr = p.find(_q("pPr"))
+    if ppr is not None:
+        rpr = ppr.find(_q("rPr"))
+        if rpr is not None:
+            for local in ("ins", "del", "moveFrom", "moveTo"):
+                el = rpr.find(_q(local))
+                if el is not None:
+                    mark = {
+                        "type": _REV_KIND[local],
+                        "author": _attr(el, "author") or "",
+                        "date": _attr(el, "date") or "",
+                    }
+                    break
+
+    def run_text(r: ET.Element) -> str:
+        parts: list[str] = []
+        for ch in list(r):
+            tag = ch.tag
+            if tag in (_q("t"), _q("delText")):
+                parts.append(ch.text or "")
+            elif tag == _q("tab"):
+                parts.append("\t")
+            elif tag in (_q("br"), _q("cr")):
+                parts.append("\n")
+            elif tag == _q("noBreakHyphen"):
+                parts.append("-")
+        return "".join(parts)
+
+    def walk(el: ET.Element, ctx: dict | None) -> None:
+        for child in list(el):
+            tag = child.tag
+            if tag == _q("pPr"):
+                continue
+            local = tag.rsplit("}", 1)[-1]
+            if local in _REV_KIND:
+                walk(child, {
+                    "kind": _REV_KIND[local],
+                    "author": _attr(child, "author") or "",
+                    "date": _attr(child, "date") or "",
+                })
+            elif tag == _q("r"):
+                txt = run_text(child)
+                if not txt:
+                    continue
+                kind = ctx["kind"] if ctx else "normal"
+                author = ctx["author"] if ctx else ""
+                date = ctx["date"] if ctx else ""
+                prev = tokens[-1] if tokens else None
+                if (
+                    prev is not None
+                    and prev["kind"] == kind
+                    and prev["author"] == author
+                    and prev["date"] == date
+                ):
+                    prev["text"] += txt
+                else:
+                    tokens.append({
+                        "kind": kind, "text": txt, "author": author, "date": date,
+                    })
+            elif tag in (_q("commentRangeStart"), _q("commentRangeEnd")):
+                continue
+            else:
+                walk(child, ctx)
+
+    walk(p, None)
+    return tokens, mark
+
+
+def _collect_source_revisions(path: Path) -> tuple[list[dict], int]:
+    """Collect paragraphs that carry tracked insertions/deletions.
+
+    Each entry has ``index`` / ``count`` (paragraph position), ``tokens``,
+    ``pre_text`` (normal + deleted text), ``post_text`` (normal + inserted
+    text), ``para_mark`` (revision on the paragraph mark, if any), ``src_p``
+    (source paragraph element) and, for pure-insertion paragraphs, the
+    neighbouring paragraph texts ``prev_text`` / ``next_text``.
+    """
+    with zipfile.ZipFile(path) as z:
+        if "word/document.xml" not in z.namelist():
+            return [], 0
+        root = ET.fromstring(z.read("word/document.xml"))
+    body = root.find(_q("body"))
+    if body is None:
+        body = root
+    paras = list(_iter_paragraphs(body))
+    n = len(paras)
+    parsed = [_para_tokens(p) for p in paras]
+    posts = [
+        "".join(t["text"] for t in toks if t["kind"] in ("normal", "ins"))
+        for toks, _mark in parsed
+    ]
+    out: list[dict] = []
+    for idx, (tokens, mark) in enumerate(parsed):
+        if not any(t["kind"] in ("ins", "del") for t in tokens):
+            continue
+        pre = "".join(t["text"] for t in tokens if t["kind"] in ("normal", "del"))
+        post = posts[idx]
+        entry = {
+            "index": idx,
+            "count": n,
+            "tokens": tokens,
+            "para_mark": mark,
+            "pre_text": pre,
+            "post_text": post,
+            "src_p": paras[idx],
+            "prev_text": "",
+            "next_text": "",
+        }
+        if not pre.strip() and post.strip():
+            for j in range(idx - 1, -1, -1):
+                if posts[j].strip():
+                    entry["prev_text"] = posts[j]
+                    break
+            for j in range(idx + 1, n):
+                if posts[j].strip():
+                    entry["next_text"] = posts[j]
+                    break
+        out.append(entry)
+    return out, n
+
+
+def _map_point(opcodes, p: int, total: int, right: bool = False) -> int:
+    """Map an offset in the source pre-revision text onto the base text."""
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag == "equal":
+            if i1 <= p <= i2:
+                return j1 + (p - i1)
+        elif tag == "replace":
+            if i1 <= p <= i2:
+                if i2 == i1:
+                    return j1
+                return j1 + int(round((p - i1) * (j2 - j1) / (i2 - i1)))
+        elif tag == "delete":
+            if i1 <= p <= i2:
+                return j1
+        elif tag == "insert":
+            if p == i1:
+                return j2 if right else j1
+    return total
+
+
+def _plan_rev_ops(entry: dict, base_plain: str) -> tuple[list[dict], list[dict]]:
+    """Plan base-text operations for one source paragraph.
+
+    Returns ``(ops, skipped)`` where ops are ``{"type": "ins"|"del", "base",
+    "end"?, "text", "author", "date", "seq"}`` in base-text coordinates.
+    """
+    pre = entry["pre_text"]
+    opcodes = (
+        None
+        if pre == base_plain
+        else difflib.SequenceMatcher(None, pre, base_plain, autojunk=False).get_opcodes()
+    )
+
+    def mappoint(x: int) -> int:
+        if opcodes is None:
+            return min(max(x, 0), len(base_plain))
+        return _map_point(opcodes, x, len(base_plain))
+
+    ops: list[dict] = []
+    skipped: list[dict] = []
+    pre_pos = 0
+    seq = 0
+    for tok in entry["tokens"]:
+        kind = tok["kind"]
+        text = tok["text"]
+        if kind == "normal":
+            pre_pos += len(text)
+        elif kind == "del":
+            s, e = pre_pos, pre_pos + len(text)
+            pre_pos = e
+            bs, be = mappoint(s), mappoint(e)
+            if not (be > bs and base_plain[bs:be] == text):
+                span = (0, len(base_plain)) if text.strip() and text.strip() == base_plain.strip() else None
+                if span is None:
+                    occs = _find_all(base_plain, text)
+                    if occs:
+                        best = min(occs, key=lambda i: abs(i - bs))
+                        span = (best, best + len(text))
+                if span is None:
+                    skipped.append({
+                        "author": tok["author"], "text": text,
+                        "reason": "底稿中未找到被删除的文字",
+                    })
+                    continue
+                bs, be = span
+            ops.append({
+                "type": "del", "base": bs, "end": be, "text": text,
+                "author": tok["author"], "date": tok["date"], "seq": seq,
+            })
+            seq += 1
+        elif kind == "ins":
+            ops.append({
+                "type": "ins", "base": mappoint(pre_pos), "text": text,
+                "author": tok["author"], "date": tok["date"], "seq": seq,
+            })
+            seq += 1
+    return ops, skipped
+
+
+def _rev_attrs(author: str, date: str, rev_id: int) -> dict:
+    attrs = {_q("id"): str(rev_id), _q("author"): author or "未署名"}
+    if date:
+        attrs[_q("date")] = date
+    return attrs
+
+
+def _make_ins(text: str, author: str, date: str, rev_id: int) -> ET.Element:
+    ins = ET.Element(_q("ins"), _rev_attrs(author, date, rev_id))
+    r = ET.SubElement(ins, _q("r"))
+    t = ET.SubElement(r, _q("t"))
+    t.text = text
+    t.set(XML_SPACE, "preserve")
+    return ins
+
+
+def _convert_del_text(run: ET.Element) -> None:
+    for i, ch in enumerate(list(run)):
+        if ch.tag == _q("t"):
+            new = ET.Element(_q("delText"), dict(ch.attrib))
+            new.text = ch.text
+            run.remove(ch)
+            run.insert(i, new)
+
+
+def _wrap_span(
+    p: ET.Element, s: int, e: int, tag: str, author: str, date: str, rev_id: int
+) -> bool:
+    """Wrap base paragraph text ``[s, e)`` in a ``w:ins`` / ``w:del`` element."""
+    if e <= s:
+        return False
+    start_s = ET.Element("__span_start__")
+    end_s = ET.Element("__span_end__")
+    _insert_nodes(p, s, [start_s])
+    _insert_nodes(p, e, [end_s])
+    ps = _find_parent(p, start_s)
+    pe = _find_parent(p, end_s)
+    if ps is not p or pe is not p:
+        for par, el in ((ps, start_s), (pe, end_s)):
+            if par is not None and el in list(par):
+                par.remove(el)
+        return False
+    kids = list(p)
+    is_, ie = kids.index(start_s), kids.index(end_s)
+    runs = [c for c in kids[is_ + 1:ie] if c.tag == _q("r")]
+    if not runs:
+        p.remove(start_s)
+        p.remove(end_s)
+        return False
+    if tag == "del":
+        for r in runs:
+            _convert_del_text(r)
+    wrapper = ET.Element(_q(tag), _rev_attrs(author, date, rev_id))
+    idx = list(p).index(start_s)
+    p.remove(start_s)
+    p.insert(idx, wrapper)
+    for r in runs:
+        p.remove(r)
+        wrapper.append(r)
+    p.remove(end_s)
+    return True
+
+
+def _bump_rev_author(stats: dict, name: str) -> None:
+    if name and name not in stats["revAuthors"]:
+        stats["revAuthors"].append(name)
+
+
+def _apply_rev_ops(
+    p: ET.Element,
+    ops: list[dict],
+    base_plain: str,
+    approx: bool,
+    alloc_id,
+    file_name: str,
+    stats: dict,
+) -> int:
+    """Apply planned ops to *p*; returns the number of applied revisions."""
+    wraps: list[dict] = []
+    inserts: list[dict] = []
+    for op in ops:
+        if op["type"] == "del":
+            wraps.append({"kind": "del", "s": op["base"], "e": op["end"], "op": op})
+            continue
+        text = op["text"]
+        b = op["base"]
+        if approx and b + len(text) <= len(base_plain) and base_plain.startswith(text, b):
+            # base already contains this text (approximate match): mark it
+            wraps.append({"kind": "ins", "s": b, "e": b + len(text), "op": op})
+        else:
+            inserts.append(op)
+
+    applied = 0
+    removed: list[tuple[int, int]] = []
+    for w in sorted(wraps, key=lambda w: (w["s"], w["e"]), reverse=True):
+        op = w["op"]
+        tag = w["kind"]
+        if _wrap_span(p, w["s"], w["e"], tag, op["author"], op["date"], alloc_id()):
+            if tag == "del":
+                removed.append((w["s"], w["e"]))
+                stats["revDeleted"] += 1
+            else:
+                stats["revInserted"] += 1
+            stats["revMerged"] += 1
+            applied += 1
+            _bump_rev_author(stats, op["author"])
+        else:
+            stats["revSkipped"].append({
+                "file": file_name, "author": op["author"], "text": op["text"][:60],
+                "reason": "无法在底稿该段中标记修订",
+            })
+
+    def shifted(pos: int) -> int:
+        for s, e in removed:
+            if e <= pos:
+                pos -= e - s
+            elif s < pos < e:
+                pos = s
+        return pos
+
+    groups: dict[int, list[dict]] = {}
+    for op in inserts:
+        groups.setdefault(shifted(op["base"]), []).append(op)
+    for pos in sorted(groups, reverse=True):
+        here = sorted(groups[pos], key=lambda o: o.get("seq", 0))
+        nodes = []
+        for op in here:
+            nodes.append(_make_ins(op["text"], op["author"], op["date"], alloc_id()))
+            stats["revInserted"] += 1
+            _bump_rev_author(stats, op["author"])
+        _insert_nodes(p, pos, nodes)
+        stats["revMerged"] += len(nodes)
+        applied += len(nodes)
+    return applied
+
+
+def _strip_auxiliary(el: ET.Element) -> None:
+    for child in list(el):
+        if child.tag in _AUX_TAGS:
+            el.remove(child)
+        else:
+            _strip_auxiliary(child)
+
+
+def _run_has_content(r: ET.Element) -> bool:
+    for ch in list(r):
+        if ch.tag in (_q("t"), _q("delText")):
+            if ch.text:
+                return True
+        elif ch.tag in (_q("tab"), _q("br"), _q("cr"), _q("noBreakHyphen")):
+            return True
+    return False
+
+
+def _build_inserted_paragraph(entry: dict, alloc_id) -> ET.Element | None:
+    """Build a new ``w:p`` from a source paragraph made only of insertions."""
+    src_p = entry.get("src_p")
+    if src_p is None:
+        return None
+    ins_tokens = [t for t in entry["tokens"] if t["kind"] == "ins" and t["text"].strip()]
+    default_author = (ins_tokens[0]["author"] if ins_tokens else "") or ""
+    default_date = ins_tokens[0]["date"] if ins_tokens else ""
+
+    new_p = ET.Element(_q("p"), dict(src_p.attrib))
+    ppr = src_p.find(_q("pPr"))
+    if ppr is not None:
+        ppr_copy = deepcopy(ppr)
+        rpr = ppr_copy.find(_q("rPr"))
+        if rpr is not None:
+            ppr_copy.remove(rpr)
+        sect = ppr_copy.find(_q("sectPr"))
+        if sect is not None:
+            ppr_copy.remove(sect)
+        new_p.append(ppr_copy)
+
+    pending: list[tuple[ET.Element, str, str]] = []
+
+    def flush() -> None:
+        i = 0
+        while i < len(pending):
+            author, date = pending[i][1], pending[i][2]
+            j = i
+            while j < len(pending) and pending[j][1] == author and pending[j][2] == date:
+                j += 1
+            ins = ET.Element(_q("ins"), _rev_attrs(author, date, alloc_id()))
+            for el, _a, _d in pending[i:j]:
+                ins.append(el)
+            new_p.append(ins)
+            i = j
+        pending.clear()
+
+    for child in list(src_p):
+        if child.tag == _q("pPr"):
+            continue
+        local = child.tag.rsplit("}", 1)[-1]
+        if local in ("ins", "moveTo"):
+            author = _attr(child, "author") or default_author
+            date = _attr(child, "date") or default_date
+            for sub in list(child):
+                cp = deepcopy(sub)
+                _strip_auxiliary(cp)
+                if cp.tag == _q("r") and not _run_has_content(cp):
+                    continue
+                pending.append((cp, author, date))
+        elif local in ("del", "moveFrom"):
+            continue
+        elif child.tag in _AUX_TAGS:
+            continue
+        else:
+            cp = deepcopy(child)
+            _strip_auxiliary(cp)
+            pending.append((cp, default_author, default_date))
+    flush()
+    return new_p
+
+
+def _mark_paragraph_deleted(
+    p: ET.Element, author: str, date: str, rev_id: int
+) -> None:
+    """Add ``w:pPr/w:rPr/w:del`` so the paragraph mark itself is deleted."""
+    ppr = p.find(_q("pPr"))
+    if ppr is None:
+        ppr = ET.Element(_q("pPr"))
+        p.insert(0, ppr)
+    rpr = ppr.find(_q("rPr"))
+    if rpr is None:
+        rpr = ET.Element(_q("rPr"))
+        anchor = ppr.find(_q("sectPr"))
+        if anchor is None:
+            anchor = ppr.find(_q("pPrChange"))
+        if anchor is None:
+            ppr.append(rpr)
+        else:
+            ppr.insert(list(ppr).index(anchor), rpr)
+    rpr.append(ET.Element(_q("del"), _rev_attrs(author, date, rev_id)))
+
+
+def _insert_paragraph(
+    body: ET.Element,
+    after_el: ET.Element | None,
+    before_el: ET.Element | None,
+    new_p: ET.Element,
+    parent_map: dict[int, ET.Element],
+) -> ET.Element:
+    """Insert *new_p* after *after_el* or before *before_el* (or at body end)."""
+    if after_el is not None:
+        parent = parent_map.get(id(after_el), body)
+        idx = list(parent).index(after_el)
+        parent.insert(idx + 1, new_p)
+        return parent
+    if before_el is not None:
+        parent = parent_map.get(id(before_el), body)
+        idx = list(parent).index(before_el)
+        parent.insert(idx, new_p)
+        return parent
+    idx = len(body)
+    for i, ch in enumerate(list(body)):
+        if ch.tag == _q("sectPr"):
+            idx = i
+            break
+    body.insert(idx, new_p)
+    return body
+
+
+def _match_entry(
+    entry: dict, base_texts: list[str]
+) -> tuple[int | None, bool, bool]:
+    """Match a revision paragraph onto base paragraphs.
+
+    Returns ``(base_para_index, matched_via_post_text, approximate)``.
+    """
+    pre = entry["pre_text"].strip()
+
+    def probe(text: str) -> tuple[int | None, float]:
+        c = {
+            "para_text": text, "para_index": entry["index"],
+            "para_count": entry["count"], "anchor_text": "",
+            "start": 0, "end": 0,
+        }
+        return _best_para_for_comment(c, base_texts)
+
+    if pre:
+        pi, _r = probe(pre)
+        if pi is not None:
+            approximate = base_texts[pi].strip() != pre
+            return pi, False, approximate
+    post = entry["post_text"].strip()
+    if post:
+        pi, _r = probe(post)
+        if pi is not None:
+            return pi, True, True
+    return None, False, False
+
+
+def _merge_source_revisions(
+    entries: list[dict],
+    base_paras: list[ET.Element],
+    base_texts: list[str],
+    body: ET.Element,
+    parent_map: dict[int, ET.Element],
+    file_name: str,
+    alloc_id,
+    stats: dict,
+) -> None:
+    """Merge tracked revisions from one source document into the base."""
+    if not entries:
+        return
+    plans = [(entry, *_match_entry(entry, base_texts)) for entry in entries]
+    last_anchor: ET.Element | None = None
+
+    for k, (entry, pi, via_post, approx) in enumerate(plans):
+        tokens = entry["tokens"]
+        content = [t for t in tokens if t["text"].strip()]
+        only_ins = bool(content) and all(t["kind"] == "ins" for t in content)
+        only_del = bool(content) and all(t["kind"] == "del" for t in content)
+
+        if pi is None:
+            if only_ins and entry["post_text"].strip():
+                new_p = _build_inserted_paragraph(entry, alloc_id)
+                if new_p is None:
+                    continue
+                after_el = last_anchor
+                before_el = None
+                if after_el is None and entry.get("prev_text"):
+                    api, _vp, _ap = _match_entry(
+                        {"pre_text": entry["prev_text"], "post_text": "",
+                         "index": entry["index"], "count": entry["count"]},
+                        base_texts,
+                    )
+                    if api is not None:
+                        after_el = base_paras[api]
+                if after_el is None and entry.get("next_text"):
+                    api, _vp, _ap = _match_entry(
+                        {"pre_text": entry["next_text"], "post_text": "",
+                         "index": entry["index"], "count": entry["count"]},
+                        base_texts,
+                    )
+                    if api is not None:
+                        before_el = base_paras[api]
+                if after_el is None and before_el is None:
+                    for entry2, pi2, *_ in plans[k + 1:]:
+                        if pi2 is not None:
+                            before_el = base_paras[pi2]
+                            break
+                parent = _insert_paragraph(body, after_el, before_el, new_p, parent_map)
+                parent_map[id(new_p)] = parent
+                last_anchor = new_p
+                base_paras.append(new_p)
+                base_texts.append(_para_plain(new_p))
+                stats["revMerged"] += 1
+                stats["revInserted"] += 1
+                _bump_rev_author(
+                    stats,
+                    next((t["author"] for t in content if t["kind"] == "ins"), ""),
+                )
+            else:
+                stats["revSkipped"].append({
+                    "file": file_name,
+                    "author": content[0]["author"] if content else "",
+                    "text": entry["post_text"][:60] or entry["pre_text"][:60],
+                    "reason": "底稿中未找到对应段落",
+                })
+            continue
+
+        p = base_paras[pi]
+        base_plain = base_texts[pi]
+        ops, op_skips = _plan_rev_ops(entry, base_plain)
+        for sk in op_skips:
+            stats["revSkipped"].append({
+                "file": file_name, "author": sk["author"], "text": sk["text"][:60],
+                "reason": sk["reason"],
+            })
+        applied = _apply_rev_ops(
+            p, ops, base_plain, approx, alloc_id, file_name, stats
+        )
+        mark = entry.get("para_mark")
+        if (
+            applied
+            and only_del
+            and mark
+            and mark.get("type") == "del"
+            and not _para_plain(p).strip()
+        ):
+            _mark_paragraph_deleted(
+                p, mark.get("author") or "", mark.get("date") or "", alloc_id()
+            )
+        base_texts[pi] = _para_plain(p)
+        last_anchor = p
+
+
+# --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 def merge_docx_comments(
@@ -558,11 +1209,13 @@ def merge_docx_comments(
     source_paths: list[Path],
     out_path: Path,
 ) -> dict:
-    """Merge comments from *source_paths* into a copy of *base_path*.
+    """Merge comments and tracked revisions from *source_paths* into a copy of *base_path*.
 
     Returns a stats dict with ``base``, ``output``, ``existing`` (comments the
     base already had), ``merged``, ``approximate``, ``skipped`` (list of dicts),
-    ``perFile`` (file name -> merged count) and ``authors``.
+    ``perFile`` (file name -> merged comment count) and ``authors``; tracked
+    changes are reported via ``revMerged``, ``revInserted``, ``revDeleted``,
+    ``revSkipped`` (list of dicts) and ``revAuthors``.
     """
     base_path = Path(base_path)
     out_path = Path(out_path)
@@ -581,13 +1234,33 @@ def merge_docx_comments(
         "skipped": [],
         "perFile": {},
         "authors": [],
+        "revMerged": 0,
+        "revInserted": 0,
+        "revDeleted": 0,
+        "revSkipped": [],
+        "revAuthors": [],
     }
 
     doc_text = entries["word/document.xml"].decode("utf-8")
     doc_root = ET.fromstring(doc_text)
     body = doc_root.find(_q("body"))
-    base_paras = list(_iter_paragraphs(body if body is not None else doc_root))
+    if body is None:
+        body = doc_root
+    base_paras = list(_iter_paragraphs(body))
     base_texts = [_para_plain(p) for p in base_paras]
+    parent_map: dict[int, ET.Element] = {
+        id(ch): parent for parent in body.iter() for ch in list(parent)
+    }
+    rev_ids = []
+    for el in doc_root.iter():
+        raw = el.get(_q("id"))
+        if raw and raw.isdigit():
+            rev_ids.append(int(raw))
+    rev_seed = [max(rev_ids, default=0)]
+
+    def alloc_rev_id() -> int:
+        rev_seed[0] += 1
+        return rev_seed[0]
 
     comments_text: str | None = None
     if "word/comments.xml" in entries and entries["word/comments.xml"].strip():
@@ -620,6 +1293,20 @@ def merge_docx_comments(
     for src in source_paths:
         src = Path(src)
         merged_here = 0
+        try:
+            rev_entries, _rev_total = _collect_source_revisions(src)
+        except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+            stats["skipped"].append({
+                "file": src.name, "author": "", "note": "",
+                "reason": f"无法读取文件: {exc}",
+            })
+            stats["perFile"][src.name] = 0
+            continue
+        if rev_entries:
+            _merge_source_revisions(
+                rev_entries, base_paras, base_texts, body, parent_map,
+                src.name, alloc_rev_id, stats,
+            )
         try:
             comments = _collect_source_comments(src)
         except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
@@ -721,4 +1408,9 @@ def summarize_merge(stats: dict) -> dict:
         "skipped": len(stats.get("skipped", [])),
         "perFile": stats.get("perFile", {}),
         "authors": stats.get("authors", []),
+        "revMerged": stats.get("revMerged", 0),
+        "revInserted": stats.get("revInserted", 0),
+        "revDeleted": stats.get("revDeleted", 0),
+        "revSkipped": len(stats.get("revSkipped", [])),
+        "revAuthors": stats.get("revAuthors", []),
     }

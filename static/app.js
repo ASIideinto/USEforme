@@ -1510,7 +1510,7 @@ function bindEvents() {
     if (names.length < 2) { toast('请至少勾选两份 .docx 文件（同一文档的不同审阅版本）'); return; }
     if (btnMergeDocx.disabled) return;
     btnMergeDocx.disabled = true;
-    toast('正在合并批注（以列表第一份勾选的 docx 为底稿）…');
+    toast('正在合并批注与修订（以列表第一份勾选的 docx 为底稿）…');
     let summary = null;
     try {
       const name = await downloadFromUrl('/api/merge_docx?' + qsFiles(names), '合并批注.docx', (res) => {
@@ -1523,10 +1523,14 @@ function bindEvents() {
         } catch (_) {}
       });
       if (summary) {
-        const skipped = summary.skipped ? `，跳过 ${summary.skipped} 条` : '';
+        const skipped = summary.skipped ? `，跳过 ${summary.skipped} 条批注` : '';
         const approx = summary.approximate ? `（其中 ${summary.approximate} 条定位到整段）` : '';
         const existing = summary.existing ? `＋底稿原有 ${summary.existing} 条` : '';
-        toast(`已合并 ${summary.merged} 条批注${approx}${existing}${skipped} → ${name}`);
+        const rev = summary.revMerged
+          ? `，并入修订 ${summary.revMerged} 处（+${summary.revInserted || 0}/-${summary.revDeleted || 0}）`
+          : '';
+        const revSkip = summary.revSkipped ? `，修订跳过 ${summary.revSkipped} 处` : '';
+        toast(`已合并 ${summary.merged} 条批注${approx}${existing}${skipped}${rev}${revSkip} → ${name}`);
       } else {
         toast('已导出：' + name);
       }

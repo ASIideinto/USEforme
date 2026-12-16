@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 import app as app_module
 from _fixtures import TempDirCase, W_NS
+from reviewhub.docx_extract import load_docx
 from reviewhub.docx_merge import merge_docx_comments
 
 W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
@@ -62,12 +63,22 @@ def _para_xml(idx: int, para, annotations: list[dict]) -> str:
     return f"<w:p>{''.join(parts)}</w:p>"
 
 
-def build_docx(path: Path, paragraphs, annotations=(), *, with_comments=None, with_extended=False) -> Path:
-    """Write a minimal .docx with optional comment markers + comments part."""
+def build_docx(
+    path: Path, paragraphs, annotations=(), *, with_comments=None,
+    with_extended=False, body_inner=None,
+) -> Path:
+    """Write a minimal .docx with optional comment markers + comments part.
+
+    *body_inner* replaces the generated body XML (used for raw tracked-change
+    fixtures); *annotations* still drives the ``word/comments.xml`` part.
+    """
     annotations = list(annotations)
     if with_comments is None:
         with_comments = bool(annotations)
-    body = "".join(_para_xml(i, p, annotations) for i, p in enumerate(paragraphs))
+    if body_inner is None:
+        body = "".join(_para_xml(i, p, annotations) for i, p in enumerate(paragraphs))
+    else:
+        body = body_inner
     document = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         f'<w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>'
@@ -370,6 +381,248 @@ class MergeDocxCase(TempDirCase):
         self.assertEqual(anchored_texts(out)["0"], "新增内容")
 
 
+def _ins_xml(text: str, author: str = "甲", rid: int = 1, date: str = "2026-12-16T09:00:00Z") -> str:
+    return (
+        f'<w:ins w:id="{rid}" w:author="{escape(author)}" w:date="{date}">'
+        f'<w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:ins>'
+    )
+
+
+def _del_xml(text: str, author: str = "甲", rid: int = 2, date: str = "2026-12-16T09:00:00Z") -> str:
+    return (
+        f'<w:del w:id="{rid}" w:author="{escape(author)}" w:date="{date}">'
+        f'<w:r><w:delText xml:space="preserve">{escape(text)}</w:delText></w:r></w:del>'
+    )
+
+
+def _run_xml_ws(text: str) -> str:
+    return f'<w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r>'
+
+
+def _p_xml(inner: str, ppr: str = "") -> str:
+    return f"<w:p>{ppr}{inner}</w:p>"
+
+
+def rev_xml(path: Path) -> tuple[list[ET.Element], ET.Element]:
+    """Return (``w:ins``/``w:del`` elements, ``w:document`` root) of a .docx."""
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    revs = [el for el in root.iter() if el.tag in (_q("ins"), _q("del"))]
+    return revs, root
+
+
+class MergeRevisionsCase(TempDirCase):
+    PARAS = MergeDocxCase.PARAS
+
+    def _base(self) -> Path:
+        return build_docx(self.tmp / "base.docx", self.PARAS, [], with_comments=False)
+
+    def _doc(self, name: str, body: str, annotations=(), **kw) -> Path:
+        return build_docx(self.tmp / name, [], list(annotations), body_inner=body, **kw)
+
+    def test_in_paragraph_insert_and_delete(self):
+        base = self._base()
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(
+                _run_xml_ws("第二段")
+                + _del_xml("需要", "甲", 1)
+                + _ins_xml("必须", "甲", 2)
+                + _run_xml_ws("核对。")
+            )
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        src = self._doc("r.docx", body)
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["revMerged"], 2)
+        self.assertEqual(stats["revInserted"], 1)
+        self.assertEqual(stats["revDeleted"], 1)
+        self.assertEqual(stats["revAuthors"], ["甲"])
+        self.assertEqual(stats["revSkipped"], [])
+        self.assertEqual(stats["merged"], 0)
+
+        # visible text equals the reviewer's post-revision text
+        self.assertEqual(
+            paragraph_texts(out),
+            ["第一段内容。", "第二段必须核对。", "第三段结束。"],
+        )
+        xml = self._doc_xml(out)
+        self.assertIn('<w:delText xml:space="preserve">需要</w:delText>', xml)
+        self.assertIn('w:author="甲"', xml)
+
+        res = load_docx(out)
+        revs = [r for r in res["records"] if r["locatorType"] == "revision"]
+        got = {(r["category"], r["revisionText"], r["author"]) for r in revs}
+        self.assertIn(("修订-插入", "必须", "甲"), got)
+        self.assertIn(("修订-删除", "需要", "甲"), got)
+
+    def test_multiple_changes_in_one_paragraph(self):
+        base = build_docx(
+            self.tmp / "base.docx",
+            ["实验分为调试三个环节，每组人数不超过两人。"],
+            [],
+            with_comments=False,
+        )
+        body = _p_xml(
+            _run_xml_ws("实验分为")
+            + _ins_xml("设计、搭建、", "李工", 11)
+            + _run_xml_ws("调试三个环节，每组人数")
+            + _del_xml("不超过两人", "李工", 12)
+            + _ins_xml("不超过三人", "李工", 13)
+            + _run_xml_ws("。")
+        )
+        src = self._doc("r.docx", body)
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["revInserted"], 2)
+        self.assertEqual(stats["revDeleted"], 1)
+        self.assertEqual(
+            paragraph_texts(out),
+            ["实验分为设计、搭建、调试三个环节，每组人数不超过三人。"],
+        )
+        xml = self._doc_xml(out)
+        self.assertIn(">设计、搭建、</w:t>", xml)
+        self.assertIn(">不超过两人</w:delText>", xml)
+        self.assertIn(">不超过三人</w:t>", xml)
+
+    def test_inserted_paragraph_is_appended_after_neighbour(self):
+        base = self._base()
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(_ins_xml("这是新增段落。", "乙", 21))
+            + _p_xml(_run_xml_ws("第二段需要核对。"))
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        src = self._doc("r.docx", body)
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["revMerged"], 1)
+        self.assertEqual(stats["revInserted"], 1)
+        self.assertEqual(stats["revAuthors"], ["乙"])
+        self.assertEqual(
+            paragraph_texts(out),
+            ["第一段内容。", "这是新增段落。", "第二段需要核对。", "第三段结束。"],
+        )
+        revs, _root = rev_xml(out)
+        self.assertEqual(len(revs), 1)
+        self.assertEqual(revs[0].tag, _q("ins"))
+        self.assertEqual(revs[0].get(_q("author")), "乙")
+        self.assertNotEqual(revs[0].get(_q("id")), "21")
+
+    def test_mark_whole_paragraph_deleted(self):
+        base = self._base()
+        ppr = (
+            '<w:pPr><w:rPr>'
+            '<w:del w:id="31" w:author="丙" w:date="2026-12-16T09:30:00Z"/>'
+            "</w:rPr></w:pPr>"
+        )
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(_del_xml("第二段需要核对。", "丙", 32), ppr)
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        src = self._doc("r.docx", body)
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["revDeleted"], 1)
+        self.assertEqual(stats["revMerged"], 1)
+        self.assertEqual(
+            paragraph_texts(out), ["第一段内容。", "", "第三段结束。"]
+        )
+        revs, _root = rev_xml(out)
+        self.assertEqual(len(revs), 2)  # text deletion + paragraph mark deletion
+        xml = self._doc_xml(out)
+        self.assertIn("<w:pPr><w:rPr><w:del ", xml)
+        self.assertIn(">第二段需要核对。</w:delText>", xml)
+
+    def test_comment_on_tracked_insertion_is_anchored(self):
+        base = self._base()
+        ins_with_comment = (
+            '<w:ins w:id="2" w:author="甲" w:date="2026-12-16T09:00:00Z">'
+            '<w:commentRangeStart w:id="0"/>'
+            '<w:r><w:t xml:space="preserve">仔细</w:t></w:r>'
+            '<w:commentRangeEnd w:id="0"/>'
+            '<w:r><w:commentReference w:id="0"/></w:r>'
+            "</w:ins>"
+        )
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(_run_xml_ws("第二段需要") + ins_with_comment + _run_xml_ws("核对。"))
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        src = self._doc(
+            "r.docx",
+            body,
+            annotations=[{"id": 0, "author": "甲", "note": "插入内容建议"}],
+        )
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+
+        self.assertEqual(stats["revInserted"], 1)
+        self.assertEqual(stats["merged"], 1)
+        self.assertEqual(stats["approximate"], 0)
+        self.assertEqual(
+            paragraph_texts(out),
+            ["第一段内容。", "第二段需要仔细核对。", "第三段结束。"],
+        )
+        self.assertEqual(anchored_texts(out)["0"], "仔细")
+        self.assertEqual(read_comments(out)["0"]["note"], "插入内容建议")
+
+    def test_new_revision_ids_do_not_collide_with_base(self):
+        base_body = (
+            _p_xml(_run_xml_ws("第一段") + _ins_xml("内容", "底稿", 5) + _run_xml_ws("。"))
+            + _p_xml(_run_xml_ws("第二段需要核对。"))
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        base = self._doc("base.docx", base_body)
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(
+                _run_xml_ws("第二段")
+                + _del_xml("需要", "甲", 1)
+                + _ins_xml("必须", "甲", 2)
+                + _run_xml_ws("核对。")
+            )
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        src = self._doc("r.docx", body)
+        out = self.tmp / "out.docx"
+        merge_docx_comments(base, [src], out)
+
+        revs, _root = rev_xml(out)
+        ids = [el.get(_q("id")) for el in revs]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertIn("5", ids)  # base's own revision kept
+        new_ids = [el.get(_q("id")) for el in revs if el.get(_q("author")) == "甲"]
+        self.assertEqual(len(new_ids), 2)
+        for rid in new_ids:
+            self.assertGreater(int(rid), 5)
+
+    def test_revision_in_missing_paragraph_is_skipped(self):
+        base = self._base()
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(_run_xml_ws("第二段需要核对。"))
+            + _p_xml(_run_xml_ws("第三段结束。"))
+            + _p_xml(_run_xml_ws("完全无关的段落") + _del_xml("不存在", "丁", 41))
+        )
+        src = self._doc("r.docx", body)
+        out = self.tmp / "out.docx"
+        stats = merge_docx_comments(base, [src], out)
+        self.assertEqual(stats["revMerged"], 0)
+        self.assertEqual(len(stats["revSkipped"]), 1)
+        self.assertIn("未找到", stats["revSkipped"][0]["reason"])
+
+    def _doc_xml(self, path: Path) -> str:
+        with zipfile.ZipFile(path) as z:
+            return z.read("word/document.xml").decode("utf-8")
+
+
 class MergeApiCase(TempDirCase):
     def setUp(self):
         super().setUp()
@@ -430,6 +683,33 @@ class MergeApiCase(TempDirCase):
         summary = json.loads(base64.b64decode(r.headers["x-merge-summary"]).decode("utf-8"))
         self.assertEqual(summary["base"], "r1.docx")
         self.assertEqual(summary["merged"], 1)
+
+    def test_merge_endpoint_summary_includes_revisions(self):
+        body = (
+            _p_xml(_run_xml_ws("第一段内容。"))
+            + _p_xml(
+                _run_xml_ws("第二段")
+                + _del_xml("需要", "甲", 1)
+                + _ins_xml("必须", "甲", 2)
+                + _run_xml_ws("核对。")
+            )
+            + _p_xml(_run_xml_ws("第三段结束。"))
+        )
+        build_docx(self.samples / "rev.docx", [], [], body_inner=body)
+        r = self.client.get("/api/merge_docx?files=base.docx&files=rev.docx")
+        self.assertEqual(r.status_code, 200)
+        summary = json.loads(base64.b64decode(r.headers["x-merge-summary"]).decode("utf-8"))
+        self.assertEqual(summary["revMerged"], 2)
+        self.assertEqual(summary["revInserted"], 1)
+        self.assertEqual(summary["revDeleted"], 1)
+        self.assertEqual(summary["revSkipped"], 0)
+        self.assertEqual(summary["revAuthors"], ["甲"])
+        downloaded = self.tmp / "dl_rev.docx"
+        downloaded.write_bytes(r.content)
+        self.assertEqual(
+            paragraph_texts(downloaded),
+            ["第一段内容。", "第二段必须核对。", "第三段结束。"],
+        )
 
     def test_merge_endpoint_requires_two_docx(self):
         for qs in ("files=base.docx", "files=base.docx&files=missing.eddx",
