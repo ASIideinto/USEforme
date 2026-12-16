@@ -4,11 +4,21 @@
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+# Offline bundle bootstrap: if a sibling ``_deps/site-packages`` directory exists
+# (i.e. this app was shipped as a portable offline bundle), put it on sys.path so
+# third-party dependencies resolve without a network ``pip install``. This must
+# run before any third-party import below.
+_DEPS_DIR = Path(__file__).resolve().parent / "_deps" / "site-packages"
+if _DEPS_DIR.is_dir():
+    sys.path.insert(0, str(_DEPS_DIR))
+
 import argparse
 import re
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Iterable
 from urllib.parse import quote
 
