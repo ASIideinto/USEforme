@@ -19,6 +19,8 @@ const state = {
   similarLevel: 'standard',
   dispositions: {},
   audit: {},
+  classifications: {},   // {file: {shapeId: category}} manual overrides
+  editingShape: null,    // {page, shapeId, category, x, y} while the category popover is open
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -265,10 +267,21 @@ async function refreshAll() {
   if (!state.active || !state.files.some(f => f.name === state.active)) {
     state.active = names[0] || (state.files[0] && state.files[0].name) || null;
   }
+  if (state.active && !window.__INLINE__) await loadClassifications();
   renderFiles();
   renderRecords();
   if (state.active) await renderPreview(state.active);
   else clearPreview('选择左侧文件查看预览');
+}
+
+async function loadClassifications() {
+  if (window.__INLINE__) return;
+  try {
+    const d = await api('/api/classifications?file=' + encodeURIComponent(state.active));
+    state.classifications[state.active] = d.classifications || {};
+  } catch (_) {
+    state.classifications[state.active] = {};
+  }
 }
 
 /* ---------- preview ---------- */
@@ -370,6 +383,7 @@ function renderPreview(name) {
             line.setAttribute('y2', (p2[1] - minY + pad) * scale);
             line.setAttribute('stroke', s.line || '#333');
             line.setAttribute('stroke-width', Math.max(1, (s.lineWidth || 1) * scale * 0.75));
+            if (s.dash) line.setAttribute('stroke-dasharray', s.dash);
             line.setAttribute('marker-end', 'url(#arrow)');
             svg.appendChild(line);
           }
@@ -384,7 +398,10 @@ function renderPreview(name) {
         el.style.width = Math.max(1, s.w * scale) + 'px';
         el.style.height = Math.max(1, s.h * scale) + 'px';
         if (s.fill) el.style.background = s.fill;
-        if (s.hasLine && s.line) el.style.border = `1px solid ${s.line}`;
+        if (s.hasLine && s.line) {
+          el.style.border = `1px solid ${s.line}`;
+          if (s.dash) el.style.borderStyle = 'dashed';
+        }
         if (s.type === 'Ellipse') el.style.borderRadius = '50%';
         else if (s.type === 'Shape') el.style.borderRadius = Math.min(8, Math.max(2, s.h * scale * 0.14)) + 'px';
         else if (s.type === 'TextBlock') el.style.borderRadius = '0';
@@ -393,7 +410,7 @@ function renderPreview(name) {
         renderRunsInto(el, (s.blocks || []).map(b => b.paragraphs), { maxFont: 22 });
 
         if (s.text || s.fill) {
-          el.addEventListener('click', () => onShapeClick(pg.page, s.id));
+          el.addEventListener('click', (ev) => onShapeClick(pg.page, s.id, ev));
         }
         nodeFrag.appendChild(el);
       }
@@ -608,9 +625,100 @@ function renderRunsInto(el, blocks, opts = {}) {
   }
 }
 
-function onShapeClick(pageNo, shapeId) {
+function onShapeClick(pageNo, shapeId, ev) {
   const rec = state.records.find(r => r.file === state.active && r.page === pageNo && String(r.locator) === String(shapeId));
   if (rec) selectRecord(rec);
+  openClassifyPop(pageNo, shapeId, ev);
+}
+
+/* ---------- manual classification ---------- */
+function shapeCategory(pageNo, shapeId) {
+  const file = state.active;
+  const overrides = state.classifications[file] || {};
+  if (String(shapeId) in overrides) return overrides[String(shapeId)];
+  // fall back to the auto-detected category from the record
+  const rec = state.records.find(r => r.file === file && r.page === pageNo && String(r.locator) === String(shapeId));
+  return rec ? (rec.category || '未分类') : '未分类';
+}
+
+function knownCategories() {
+  const set = new Set(['未分类']);
+  for (const r of state.records) {
+    // Only shape-type records (EDDX nodes) carry real legend categories;
+    // docx/pdf records use "标红"/"批注"/"修订-*" as locator-type markers, not categories.
+    if (r.file !== state.active || r.locatorType !== 'shape') continue;
+    if (r.category && r.category !== '未分类') set.add(r.category);
+  }
+  // plus any manual categories already assigned
+  const overrides = state.classifications[state.active] || {};
+  for (const sid in overrides) set.add(overrides[sid]);
+  return [...set];
+}
+
+function openClassifyPop(pageNo, shapeId, ev) {
+  if (window.__INLINE__) return; // offline snapshots are read-only
+  const rec = state.records.find(r => r.file === state.active && r.page === pageNo && String(r.locator) === String(shapeId));
+  if (!rec || rec.locatorType !== 'shape') return;
+  const current = shapeCategory(pageNo, shapeId);
+  state.editingShape = { page: pageNo, shapeId: String(shapeId), current };
+  const pop = $('#classifyPop');
+  $('#classifyShapeId').textContent = `#${shapeId}`;
+  const list = $('#classifyList');
+  list.innerHTML = '';
+  knownCategories().forEach((cat) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'classify-chip' + (cat === current ? ' active' : '');
+    chip.textContent = cat;
+    chip.addEventListener('click', () => applyClassify(pageNo, shapeId, cat));
+    list.appendChild(chip);
+  });
+  $('#classifyInput').value = '';
+  pop.hidden = false;
+  // position near the clicked shape (or centre of preview if no event)
+  const wrap = $('#previewWrap');
+  const wr = wrap.getBoundingClientRect();
+  let left, top;
+  if (ev && ev.clientX) {
+    left = ev.clientX - wr.left + 8;
+    top = ev.clientY - wr.top + 8;
+  } else {
+    left = wr.clientWidth / 2 - 80;
+    top = 40;
+  }
+  // clamp inside the preview wrap
+  left = Math.max(4, Math.min(left, wr.clientWidth - 200));
+  top = Math.max(4, Math.min(top, wr.clientHeight - 200));
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+  $('#classifyInput').focus();
+}
+
+function closeClassifyPop() {
+  $('#classifyPop').hidden = true;
+  state.editingShape = null;
+}
+
+async function applyClassify(pageNo, shapeId, category) {
+  const file = state.active;
+  try {
+    await api('/api/classify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file, shape: String(shapeId), category }),
+    });
+    state.classifications[file] = state.classifications[file] || {};
+    if (category === '未分类') {
+      delete state.classifications[file][String(shapeId)];
+    } else {
+      state.classifications[file][String(shapeId)] = category;
+    }
+    closeClassifyPop();
+    await refreshAll();
+    toast(category === '未分类' ? '已恢复自动识别' : `已归类为「${category}」`);
+  } catch (e) {
+    toast('设置分类失败：' + e.message);
+  }
 }
 
 /* ---------- records ---------- */
@@ -1472,6 +1580,27 @@ function bindEvents() {
     clearTimeout(rz);
     rz = setTimeout(() => { if (state.active && state.records.length) renderPreview(state.active); }, 200);
   });
+
+  // --- manual classification popover ---
+  const cpop = $('#classifyPop');
+  if (cpop) {
+    $('#classifyInput').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && state.editingShape) {
+        const val = $('#classifyInput').value.trim();
+        if (val) applyClassify(state.editingShape.page, state.editingShape.shapeId, val);
+      }
+    });
+    $('#classifyClear').addEventListener('click', () => {
+      if (state.editingShape) applyClassify(state.editingShape.page, state.editingShape.shapeId, '未分类');
+    });
+    document.addEventListener('click', (ev) => {
+      if (cpop.hidden) return;
+      if (!cpop.contains(ev.target) && !ev.target.closest('.node')) closeClassifyPop();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && cpop && !cpop.hidden) closeClassifyPop();
+    });
+  }
 }
 
 /* ---------- boot ---------- */

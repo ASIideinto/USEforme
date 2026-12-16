@@ -2,6 +2,7 @@
 samples/
 uploads/
 output/
+classifications.json
 
 # WorkBuddy workspace metadata and ephemeral canvas/session state
 .workbuddy/

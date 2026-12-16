@@ -16,8 +16,11 @@ if _DEPS_DIR.is_dir():
     sys.path.insert(0, str(_DEPS_DIR))
 
 import argparse
+import json
 import re
+import threading
 import time
+from copy import deepcopy
 from datetime import datetime
 from typing import Iterable
 from urllib.parse import quote
@@ -45,6 +48,9 @@ SAMPLES_DIR = BASE_DIR / "samples" / "real"
 UPLOADS_DIR = BASE_DIR / "uploads"
 OUTPUT_DIR = BASE_DIR / "output"
 STATIC_DIR = BASE_DIR / "static"
+# User overrides for shape categories: {filename: {shape_id: category}}.
+# Survives restarts; empty category removes the override. Not versioned.
+CLASSIFICATIONS_FILE = BASE_DIR / "classifications.json"
 
 ALLOWED_EXTS = {".eddx", ".docx", ".pdf"}
 
@@ -52,6 +58,25 @@ app = FastAPI(title="审阅文本汇总工作台")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _cache: dict[tuple[str, int, int], dict] = {}
+
+
+def _load_classifications() -> dict[str, dict[str, str]]:
+    try:
+        with open(CLASSIFICATIONS_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if isinstance(v, dict)}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def _save_classifications(data: dict[str, dict[str, str]]) -> None:
+    CLASSIFICATIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CLASSIFICATIONS_FILE.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    tmp.replace(CLASSIFICATIONS_FILE)
 
 
 def _find_file(name: str) -> Path | None:
@@ -90,7 +115,35 @@ def _extract(name: str) -> dict:
     ck = (str(path), st.st_mtime_ns, st.st_size)
     if ck not in _cache:
         _cache[ck] = extract_file(path)
-    return _cache[ck]
+    res = _cache[ck]
+    # Overlay user category overrides on a copy so the cache stays pristine.
+    if _load_classifications().get(res.get("file", "")):
+        return _apply_classifications(deepcopy(res))
+    return res
+
+
+def _apply_classifications(res: dict) -> dict:
+    """Return a copy of ``res`` with user category overrides applied.
+
+    The override map is keyed by filename; each shape id maps to a category
+    name. Both the preview ``pages`` shapes and the extracted ``records`` are
+    updated so the preview badge, the detail list and the export stay in sync.
+    """
+    overrides = _load_classifications().get(res.get("file", ""), {})
+    if not overrides:
+        return res
+    by_id = {}
+    for pg in res.get("pages", []):
+        for s in pg.get("shapes", []):
+            by_id[str(s.get("id"))] = s
+    for sid, cat in overrides.items():
+        shape = by_id.get(sid)
+        if shape is not None:
+            shape["category"] = cat
+    for r in res.get("records", []):
+        if str(r.get("locator")) in overrides and r.get("locatorType") == "shape":
+            r["category"] = overrides[str(r["locator"])]
+    return res
 
 
 def _resolve_names(files: Iterable[str] | None) -> list[str]:
@@ -161,6 +214,43 @@ def api_delete(file: str = Query(...)):
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"删除失败: {exc}")
     return {"deleted": safe}
+
+
+@app.get("/api/classifications")
+def api_classifications(file: str = Query(...)):
+    """Return the user's category overrides for a file: {shape_id: category}."""
+    data = _load_classifications().get(file, {})
+    return {"file": file, "classifications": data}
+
+
+@app.post("/api/classify")
+async def api_classify(request: Request):
+    """Set (or clear, when ``category`` is empty) a shape's category override.
+
+    Body: ``{"file": "...", "shape": "126", "category": "手动操作"}``.
+    ``category`` empty removes the override, reverting to auto-detection.
+    """
+    body = await request.json()
+    file = (body.get("file") or "").strip()
+    shape = str(body.get("shape") or "").strip()
+    category = (body.get("category") or "").strip()
+    if not file or not shape:
+        raise HTTPException(status_code=400, detail="缺少 file 或 shape")
+    # Validate the file exists (so we never store overrides for ghosts).
+    if _find_file(file) is None:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    data = _load_classifications()
+    per_file = data.setdefault(file, {})
+    if category:
+        per_file[shape] = category
+    else:
+        per_file.pop(shape, None)
+        if not per_file:
+            data.pop(file, None)
+    _save_classifications(data)
+    # Drop the cache so the next extract reflects the override immediately.
+    _cache.clear()
+    return {"file": file, "shape": shape, "category": category or None}
 
 
 @app.post("/api/upload")

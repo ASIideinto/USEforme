@@ -390,6 +390,29 @@ button { font-family: inherit; cursor: pointer; }
 }
 .toast.show { opacity: 0.95; transform: translateX(-50%) translateY(0); }
 
+.classify-pop {
+  position: absolute; z-index: 30; width: 220px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16); padding: 10px; font-size: 12.5px;
+}
+.classify-head { font-weight: 600; margin-bottom: 8px; display: flex; justify-content: space-between; }
+.classify-head .muted { font-weight: 400; }
+.classify-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; max-height: 140px; overflow-y: auto; }
+.classify-chip {
+  border: 1px solid var(--border); background: transparent; color: var(--text);
+  border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+  white-space: nowrap;
+}
+.classify-chip:hover { border-color: var(--primary); color: var(--primary); }
+.classify-chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.classify-new { display: flex; gap: 6px; }
+.classify-new input {
+  flex: 1 1 auto; min-width: 0; border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 8px; font-size: 12.5px; background: var(--bg); color: var(--text);
+}
+.classify-new input:focus { outline: none; border-color: var(--primary); }
+.classify-new .mini-btn { flex: 0 0 auto; white-space: nowrap; }
+
 @media (max-width: 1180px) {
   .layout { grid-template-columns: 210px minmax(0, 1fr) 360px; }
 }

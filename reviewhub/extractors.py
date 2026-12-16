@@ -119,8 +119,20 @@ def _shape_bbox(shape: ET.Element, s_type: str) -> dict:
     return {"x": gx - lx, "y": gy - ly, "w": w, "h": h}
 
 
+# Edraw EDDX line-pattern IDs → CSS stroke-dasharray.
+# ID 1 = solid, 2 = dashed, 3 = dotted, 4 = dash-dot, 5 = dash-dot-dot.
+# The dasharray is expressed in em units so it scales with stroke-width.
+EDDX_DASH_PATTERNS = {
+    "1": "",
+    "2": "6 4",
+    "3": "2 3",
+    "4": "6 3 2 3",
+    "5": "6 3 2 3 2 3",
+}
+
+
 def _shape_style(shape: ET.Element) -> dict:
-    out = {"fill": None, "line": None, "lineWidth": 1.0, "hasLine": False}
+    out = {"fill": None, "line": None, "lineWidth": 1.0, "hasLine": False, "dash": ""}
     sf = shape.find("ShapeFormat")
     if sf is None:
         return out
@@ -139,6 +151,10 @@ def _shape_style(shape: ET.Element) -> dict:
         lw = _text_value(lf.find("LineWeight"))
         if lw:
             out["lineWidth"] = lw
+        lp = lf.find("LinePattern")
+        if lp is not None:
+            lp_id = lp.get("ID") or "1"
+            out["dash"] = EDDX_DASH_PATTERNS.get(lp_id, "")
     return out
 
 
@@ -186,43 +202,107 @@ def _plain_text(blocks: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _detect_legend(shapes: list[dict]) -> tuple[dict[tuple[str, str], str], dict[str, str], set[str]]:
-    """Find legend labels (text starting with a colon) + the swatch on their left.
+def _color_distance(a: str | None, b: str | None) -> float:
+    """Return 0..1 normalised RGB distance between two '#rrggbb' colours (None -> max)."""
+    ca, cb = normalize_color(a), normalize_color(b)
+    if not ca or not cb:
+        return 1.0
+    ra, ga, ba = int(ca[1:3], 16), int(ca[3:5], 16), int(ca[5:7], 16)
+    rb, gb, bb = int(cb[1:3], 16), int(cb[3:5], 16), int(cb[5:7], 16)
+    return (abs(ra - rb) + abs(ga - gb) + abs(ba - bb)) / (255 * 3)
 
-    Returns (exact mapping keyed by (fill, line), fill-only fallback mapping, excluded ids).
-    Fill-only fallback is used when a shape keeps the fill colour but uses a different
-    border colour than the legend swatch (e.g. precondition boxes with a black border).
-    White fills are excluded from the fallback because their border colour carries meaning.
+
+def _near_color(c: str | None, candidates: dict[str, str], tol: float = 0.04) -> str | None:
+    """Best fuzzy match of ``c`` among candidate colour keys within ``tol``."""
+    if not c:
+        return None
+    best, best_d = None, tol + 1e-9
+    for key in candidates:
+        d = _color_distance(c, key)
+        if d < best_d:
+            best, best_d = key, d
+    return best
+
+
+def _detect_legend(shapes: list[dict]) -> tuple[dict[tuple[str, str], str], dict[str, str], set[str]]:
+    """Discover the file's colour -> category legend.
+
+    Robust to several common legend layouts (the old code only handled
+    "colon-prefixed label with a swatch on its left"):
+
+    * labels may or may not be prefixed with a colon;
+    * the swatch may sit to the LEFT, RIGHT, ABOVE or BELOW the label;
+    * swatches are small, text-less, solid-colour shapes.
+
+    Returns (exact mapping keyed by (fill, line), fill-only fallback mapping,
+    excluded ids). The fill-only fallback handles shapes that keep the fill
+    colour but use a different border colour than the legend swatch.
     """
     mapping: dict[tuple[str, str], str] = {}
     excluded: set[str] = set()
-    labels = [s for s in shapes if s["text"].strip().startswith(("：", ":"))]
-    swatches = [s for s in shapes if not s["text"].strip() and s["fill"]]
-    for label in labels:
+
+    # Candidate swatches: text-less shapes with a non-white fill. Legend chips are
+    # typically small, but real files use swatches up to ~100px, so do not over-filter
+    # on size — the geometric alignment below is what separates a swatch from a box.
+    # A white-fill swatch is allowed only when it carries a border colour (e.g. the
+    # "阶段名称" swatch is white with a blue outline); pure white with no line is noise.
+    swatches = [
+        s for s in shapes
+        if not s["text"].strip()
+        and s["fill"]
+        and (s["fill"] != "#ffffff" or s["line"])
+        and min(s["w"], s["h"]) <= 120
+    ]
+    # Candidate labels: short text pieces that are not obviously diagram nodes.
+    labels = [
+        s for s in shapes
+        if s["text"].strip() and len(s["text"].strip()) <= 12
+    ]
+
+    # Prefer colon-prefixed labels (strong signal), then fall back to any label.
+    for label in sorted(labels, key=lambda s: (not s["text"].strip().startswith(("：", ":")), s["id"])):
         name = label["text"].strip().lstrip("：:").strip()
         if not name:
             continue
         lcy = label["y"] + label["h"] / 2
         best = None
         for sw in swatches:
-            if sw["id"] in excluded:
+            if sw["id"] in excluded or sw["id"] == label["id"]:
                 continue
             scy = sw["y"] + sw["h"] / 2
-            if abs(scy - lcy) > 18:
-                continue
-            gap = label["x"] - (sw["x"] + sw["w"])
-            if -30 <= gap <= 80:
-                dist = abs(gap) + abs(scy - lcy)
-                if best is None or dist < best[0]:
-                    best = (dist, sw)
+            # Horizontal swatch-to-label gap, using label's left edge vs swatch's
+            # right edge (robust to wide left-aligned labels), and the reverse for
+            # a swatch on the right of the label.
+            gap_left = label["x"] - (sw["x"] + sw["w"])   # swatch left of label
+            gap_right = sw["x"] - (label["x"] + label["w"])  # swatch right of label
+            if abs(scy - lcy) <= 30:
+                if -30 <= gap_left <= 80:
+                    dist = abs(gap_left) + abs(scy - lcy)
+                elif -80 <= gap_right <= 30:
+                    dist = abs(gap_right) + abs(scy - lcy)
+                else:
+                    continue
+            else:
+                # Vertical: swatch above/below the label, x roughly aligned.
+                lcx = label["x"] + label["w"] / 2
+                scx = sw["x"] + sw["w"] / 2
+                gap_up = label["y"] - (sw["y"] + sw["h"])
+                gap_down = sw["y"] - (label["y"] + label["h"])
+                if abs(scx - lcx) <= 40 and (-40 <= gap_up <= 40 or -40 <= gap_down <= 40):
+                    dist = min(abs(gap_up), abs(gap_down)) + abs(scx - lcx)
+                else:
+                    continue
+            if best is None or dist < best[0]:
+                best = (dist, sw)
         if best is not None:
             sw = best[1]
             mapping[(sw["fill"], sw["line"] or "")] = name
             excluded.add(sw["id"])
             excluded.add(label["id"])
-    # Legend title shapes are noise for extraction
+
+    # Legend title shapes ("图例" / "Legend") are noise for extraction.
     for s in shapes:
-        if "图例" in s["text"]:
+        if "图例" in s["text"] or "legend" in s["text"].lower():
             excluded.add(s["id"])
 
     fill_map: dict[str, str] = {}
@@ -253,6 +333,7 @@ def _shape_to_dict(shape: ET.Element) -> dict:
         "line": style["line"],
         "lineWidth": style["lineWidth"],
         "hasLine": style["hasLine"],
+        "dash": style["dash"],
         "blocks": blocks,
         "text": _plain_text(blocks),
         "category": "",
@@ -305,6 +386,12 @@ def load_eddx(path: Path) -> dict:
             cat = mapping.get(key_colors, "")
             if not cat and s["fill"]:
                 cat = mapping.get((s["fill"], "")) or fill_map.get(s["fill"], "")
+            # Fuzzy fallback: some shapes differ from the legend swatch by a hair
+            # (e.g. slight RGB drift). Match on fill colour within a small tolerance.
+            if not cat and s["fill"] and fill_map:
+                near = _near_color(s["fill"], fill_map)
+                if near:
+                    cat = fill_map[near]
             s["category"] = cat
             s["isLegend"] = s["id"] in excluded
             if s["id"] in excluded:

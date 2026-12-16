@@ -36,6 +36,7 @@ class ApiTestCase(TempDirCase):
             patch.object(app_module, "SAMPLES_DIR", self.samples),
             patch.object(app_module, "UPLOADS_DIR", self.uploads),
             patch.object(app_module, "OUTPUT_DIR", self.out),
+            patch.object(app_module, "CLASSIFICATIONS_FILE", self.tmp / "classifications.json"),
         ]
         for p in self._patches:
             p.start()
@@ -272,6 +273,57 @@ class DeleteCase(ApiTestCase):
         self.assertTrue(any(str(self.uploads / "cached.docx") == k[0] for k in app_module._cache))
         self.client.delete("/api/delete?file=cached.docx")
         self.assertFalse(any(str(self.uploads / "cached.docx") == k[0] for k in app_module._cache))
+
+
+class ClassifyCase(ApiTestCase):
+    def test_classify_set_and_get(self):
+        # assign a manual category to a shape in the sample eddx
+        r = self.client.post(
+            "/api/classify",
+            json={"file": "c.eddx", "shape": "10", "category": "自定义分类"},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["category"], "自定义分类")
+
+        g = self.client.get("/api/classifications?file=c.eddx")
+        self.assertEqual(g.status_code, 200)
+        self.assertEqual(g.json()["classifications"].get("10"), "自定义分类")
+
+    def test_classify_reflected_in_extract(self):
+        # auto category for shape 10 is "手动操作"; override should change it
+        self.client.post(
+            "/api/classify",
+            json={"file": "c.eddx", "shape": "10", "category": "手工核对"},
+        )
+        r = self.client.get("/api/extract?files=c.eddx")
+        rec = next(x for x in r.json()["records"] if x["locator"] == "10" and x["locatorType"] == "shape")
+        self.assertEqual(rec["category"], "手工核对")
+
+    def test_classify_clear_reverts(self):
+        self.client.post(
+            "/api/classify",
+            json={"file": "c.eddx", "shape": "10", "category": "手工核对"},
+        )
+        # clear via empty category
+        r = self.client.post(
+            "/api/classify",
+            json={"file": "c.eddx", "shape": "10", "category": ""},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.json()["category"])
+        g = self.client.get("/api/classifications?file=c.eddx")
+        self.assertNotIn("10", g.json()["classifications"])
+
+    def test_classify_missing_file_returns_404(self):
+        r = self.client.post(
+            "/api/classify",
+            json={"file": "ghost.eddx", "shape": "1", "category": "x"},
+        )
+        self.assertEqual(r.status_code, 404)
+
+    def test_classify_missing_shape_field_returns_400(self):
+        r = self.client.post("/api/classify", json={"file": "c.eddx", "category": "x"})
+        self.assertEqual(r.status_code, 400)
 
 
 if __name__ == "__main__":
