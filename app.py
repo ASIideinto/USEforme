@@ -39,9 +39,11 @@ from reviewhub.docx_merge import analyze_merge, merge_docx_comments, summarize_m
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import (
     SIMILAR_LEVELS,
+    apply_shared_legend,
     cluster_similar_comments,
     extract_file,
     group_duplicate_comments,
+    normalize_color,
 )
 from reviewhub.html_export import save_static_workbench, summarize_result
 from reviewhub.response import build_response, render_response_html
@@ -72,6 +74,8 @@ STATIC_DIR = RESOURCE_DIR / "static"
 # User overrides for shape categories: {filename: {shape_id: category}}.
 # Survives restarts; empty category removes the override. Not versioned.
 CLASSIFICATIONS_FILE = BASE_DIR / "classifications.json"
+# Reusable EDDX category templates: {"templates": {name: {colors, shapes, auto, ...}}}.
+CATEGORY_TEMPLATES_FILE = BASE_DIR / "category_templates.json"
 
 ALLOWED_EXTS = {".eddx", ".docx", ".pdf"}
 
@@ -98,6 +102,27 @@ def _save_classifications(data: dict[str, dict[str, str]]) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=2)
     tmp.replace(CLASSIFICATIONS_FILE)
+
+
+def _load_templates() -> dict[str, dict]:
+    """Load saved EDDX category templates: {name: {colors, shapes, auto, ...}}."""
+    try:
+        with open(CATEGORY_TEMPLATES_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        tpls = data.get("templates") if isinstance(data, dict) else None
+        if isinstance(tpls, dict):
+            return {k: v for k, v in tpls.items() if isinstance(v, dict)}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def _save_templates(templates: dict[str, dict]) -> None:
+    CATEGORY_TEMPLATES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CATEGORY_TEMPLATES_FILE.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"templates": templates}, fh, ensure_ascii=False, indent=2)
+    tmp.replace(CATEGORY_TEMPLATES_FILE)
 
 
 def _find_file(name: str) -> Path | None:
@@ -128,29 +153,97 @@ def _list_files() -> list[dict]:
     return sorted(items.values(), key=lambda x: (x["source"] != "samples", x["name"]))
 
 
-def _extract(name: str) -> dict:
-    path = _find_file(name)
-    if path is None:
-        raise HTTPException(status_code=404, detail=f"文件不存在或格式不支持: {name}")
+def _raw_extract(path: Path) -> dict:
+    """Cached raw extraction of *path* (no user overrides / shared legend)."""
     st = path.stat()
     ck = (str(path), st.st_mtime_ns, st.st_size)
     if ck not in _cache:
         _cache[ck] = extract_file(path)
-    res = _cache[ck]
-    # Overlay user category overrides on a copy so the cache stays pristine.
-    if _load_classifications().get(res.get("file", "")):
-        return _apply_classifications(deepcopy(res))
+    return _cache[ck]
+
+
+def _iter_eddx_paths() -> list[Path]:
+    """All visible .eddx files (uploads win over same-named samples)."""
+    items: dict[str, Path] = {}
+    for folder in (SAMPLES_DIR, UPLOADS_DIR):
+        if not folder.is_dir():
+            continue
+        for p in sorted(folder.iterdir()):
+            if p.is_file() and p.suffix.lower() == ".eddx":
+                items[p.name] = p
+    return list(items.values())
+
+
+def _eddx_legend_categories(res: dict) -> dict[str, str]:
+    """``{"fill|line": category}`` of a file that carries its own legend, else {}."""
+    cats: dict[str, str] = {}
+    for info in (res.get("legend") or {}).values():
+        if info.get("source") == "file legend":
+            cats.update(info.get("categories") or {})
+    return cats
+
+
+def _share_legend_into(res: dict) -> dict:
+    """Borrow a sibling eddx's file legend when this file fell back to the default.
+
+    Only applied when exactly one distinct legend exists among the other eddx
+    files (conflicting legends are left alone so categories are never guessed).
+    Mutates *res* in place.
+    """
+    if res.get("type") != "eddx":
+        return res
+    legend = res.get("legend") or {}
+    if not any(info.get("source") == "built-in default" for info in legend.values()):
+        return res
+    candidates: dict[tuple, tuple[dict[str, str], list[str]]] = {}
+    for p in _iter_eddx_paths():
+        if p.name == res.get("file"):
+            continue
+        cats = _eddx_legend_categories(_raw_extract(p))
+        if not cats:
+            continue
+        key = tuple(sorted(cats.items()))
+        if key not in candidates:
+            candidates[key] = (cats, [])
+        candidates[key][1].append(p.name)
+    if len(candidates) != 1:
+        return res
+    cats, sources = next(iter(candidates.values()))
+    apply_shared_legend(res, cats, source_files=sources)
     return res
 
 
-def _apply_classifications(res: dict) -> dict:
+def _extract(name: str) -> dict:
+    path = _find_file(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"文件不存在或格式不支持: {name}")
+    raw = _raw_extract(path)
+    overrides = _load_classifications().get(raw.get("file", ""))
+    needs_shared = raw.get("type") == "eddx" and any(
+        info.get("source") == "built-in default"
+        for info in (raw.get("legend") or {}).values()
+    )
+    if not overrides and not needs_shared:
+        return raw
+    # Work on a copy so the cache stays pristine.
+    res = deepcopy(raw)
+    if needs_shared:
+        _share_legend_into(res)
+    if overrides:
+        _apply_classifications(res, overrides)
+    return res
+
+
+def _apply_classifications(res: dict, overrides: dict[str, str] | None = None) -> dict:
     """Return a copy of ``res`` with user category overrides applied.
 
     The override map is keyed by filename; each shape id maps to a category
     name. Both the preview ``pages`` shapes and the extracted ``records`` are
     updated so the preview badge, the detail list and the export stay in sync.
+    Overridden shapes are marked ``categorySource = "manual"`` (high confidence).
     """
-    overrides = _load_classifications().get(res.get("file", ""), {})
+    if overrides is None:
+        overrides = _load_classifications().get(res.get("file", ""), {})
     if not overrides:
         return res
     by_id = {}
@@ -161,9 +254,11 @@ def _apply_classifications(res: dict) -> dict:
         shape = by_id.get(sid)
         if shape is not None:
             shape["category"] = cat
+            shape["categorySource"] = "manual"
     for r in res.get("records", []):
         if str(r.get("locator")) in overrides and r.get("locatorType") == "shape":
             r["category"] = overrides[str(r["locator"])]
+            r["categorySource"] = "manual"
     return res
 
 
@@ -274,6 +369,230 @@ async def api_classify(request: Request):
     return {"file": file, "shape": shape, "category": category or None}
 
 
+def _rules_from_file(file: str) -> dict:
+    """Derive reusable rules ``{colors, shapes}`` from a file's resolved categories.
+
+    * ``colors`` maps fill colour -> category, keeping only unambiguous colours.
+      The file's own (or shared) legend is authoritative; a manually reclassified
+      shape is kept as a shape rule only, so an exception does not erase the
+      colour rule of the other shapes.
+    * ``shapes`` copies the file's manual overrides (shape id -> category).
+    """
+    res = _extract(file)
+    manual = {
+        str(k): str(v)
+        for k, v in _load_classifications().get(file, {}).items()
+        if v
+    }
+    colors: dict[str, str] = {}
+    conflicted: set[str] = set()
+
+    def add(fill: str | None, cat: str) -> None:
+        fill = normalize_color(fill)
+        if not cat or cat in ("未分类", "连接线") or not fill or fill == "#ffffff":
+            return
+        if fill in colors and colors[fill] != cat:
+            conflicted.add(fill)
+        else:
+            colors.setdefault(fill, cat)
+
+    for info in (res.get("legend") or {}).values():
+        if info.get("source") not in ("file legend", "shared legend"):
+            continue
+        for key, cat in (info.get("categories") or {}).items():
+            fill, _, _line = str(key).partition("|")
+            add(fill, cat)
+    for pg in res.get("pages", []):
+        for s in pg.get("shapes", []):
+            if s.get("isLegend") or s.get("kind") == "connector":
+                continue
+            if str(s.get("id")) in manual:
+                continue
+            add(s.get("fill"), (s.get("category") or "").strip())
+    for fill in conflicted:
+        colors.pop(fill, None)
+    return {"colors": colors, "shapes": manual}
+
+
+def _overrides_from_rules(
+    rules: dict, target: str, existing: dict[str, str] | None = None
+) -> dict[str, str]:
+    """Compute ``{shape_id: category}`` overrides for *target* from template rules.
+
+    Only eddx shapes are matched; an existing manual override always wins. A
+    shape is overridden when the rule disagrees with its auto category, or when
+    its auto category was low-confidence (so the review marker clears).
+    """
+    path = _find_file(target)
+    if path is None or path.suffix.lower() != ".eddx":
+        return {}
+    res = _raw_extract(path)
+    if existing is None:
+        existing = _load_classifications().get(target, {})
+    shape_rule = rules.get("shapes") or {}
+    color_rule = rules.get("colors") or {}
+    out: dict[str, str] = {}
+    for pg in res.get("pages", []):
+        for s in pg.get("shapes", []):
+            if s.get("isLegend") or s.get("kind") == "connector":
+                continue
+            sid = str(s.get("id"))
+            if sid in existing:
+                continue
+            cat = shape_rule.get(sid, "")
+            if not cat:
+                fill = normalize_color(s.get("fill"))
+                if fill:
+                    cat = color_rule.get(fill, "")
+            if not cat or cat == "未分类":
+                continue
+            cur = s.get("category") or ""
+            cur_src = s.get("categorySource") or "none"
+            if cur != cat or cur_src in ("near", "default", "shared-near", "none"):
+                out[sid] = cat
+    return out
+
+
+def _apply_rules_to_files(
+    rules: dict, files: list[str], *, skip: str | None = None
+) -> dict[str, int]:
+    """Apply template/copied rules to eddx files, persisting overrides."""
+    data = _load_classifications()
+    applied: dict[str, int] = {}
+    for target in files:
+        if skip and target == skip:
+            continue
+        path = _find_file(target)
+        if path is None or path.suffix.lower() != ".eddx":
+            continue
+        ov = _overrides_from_rules(rules, target, data.get(target, {}))
+        if ov:
+            data.setdefault(target, {}).update(ov)
+        applied[target] = len(ov)
+    if any(applied.values()):
+        _save_classifications(data)
+        _cache.clear()
+    return applied
+
+
+@app.get("/api/templates")
+def api_templates_list():
+    """List saved EDDX category templates."""
+    tpls = _load_templates()
+    out = []
+    for name in sorted(tpls):
+        t = tpls[name]
+        out.append({
+            "name": name,
+            "auto": bool(t.get("auto")),
+            "source": t.get("source", ""),
+            "updatedAt": t.get("updatedAt", ""),
+            "colorCount": len(t.get("colors") or {}),
+            "shapeCount": len(t.get("shapes") or {}),
+        })
+    return {"templates": out}
+
+
+@app.post("/api/templates")
+async def api_template_save(request: Request):
+    """Save the current eddx's classification rules as a reusable template.
+
+    Body: ``{"name": "启动流程图模板", "file": "x.eddx", "auto": true}``.
+    ``auto`` marks the template for automatic application to newly uploaded eddx.
+    """
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    file = (body.get("file") or "").strip()
+    auto = bool(body.get("auto"))
+    if not name or not file:
+        raise HTTPException(status_code=400, detail="缺少 name 或 file")
+    path = _find_file(file)
+    if path is None:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if path.suffix.lower() != ".eddx":
+        raise HTTPException(status_code=400, detail="只有 .eddx 文件可以保存为分类模板")
+    rules = _rules_from_file(file)
+    if not rules["colors"] and not rules["shapes"]:
+        raise HTTPException(status_code=400, detail="当前文件没有可保存的分类规则")
+    tpls = _load_templates()
+    existed = name in tpls
+    tpls[name] = {
+        "colors": rules["colors"],
+        "shapes": rules["shapes"],
+        "auto": auto,
+        "source": file,
+        "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    _save_templates(tpls)
+    return {
+        "name": name,
+        "overwritten": existed,
+        "auto": auto,
+        "colorCount": len(rules["colors"]),
+        "shapeCount": len(rules["shapes"]),
+    }
+
+
+@app.delete("/api/templates")
+def api_template_delete(name: str = Query(...)):
+    tpls = _load_templates()
+    if name not in tpls:
+        raise HTTPException(status_code=404, detail="模板不存在")
+    tpls.pop(name, None)
+    _save_templates(tpls)
+    return {"deleted": name}
+
+
+@app.post("/api/templates/apply")
+async def api_template_apply(request: Request):
+    """Apply a saved template to one or more eddx files.
+
+    Body: ``{"name": "...", "files": ["a.eddx", ...]}``; when ``files`` is
+    omitted/empty, every visible eddx file is targeted.
+    """
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    files = [str(f) for f in (body.get("files") or []) if f]
+    tpls = _load_templates()
+    if name not in tpls:
+        raise HTTPException(status_code=404, detail="模板不存在")
+    if not files:
+        files = [p.name for p in _iter_eddx_paths()]
+    applied = _apply_rules_to_files(tpls[name], files)
+    return {"template": name, "applied": applied, "total": sum(applied.values())}
+
+
+@app.post("/api/classify/copy")
+async def api_classify_copy(request: Request):
+    """Copy the resolved categories of one eddx to other eddx files.
+
+    Body: ``{"from": "src.eddx", "to": ["a.eddx", ...]}``; when ``to`` is
+    omitted/empty every other visible eddx is targeted.  Manual overrides of the
+    source are matched by shape id, auto categories by fill colour.
+    """
+    body = await request.json()
+    src = (body.get("from") or body.get("file") or "").strip()
+    targets = [str(f) for f in (body.get("to") or []) if f]
+    if not src:
+        raise HTTPException(status_code=400, detail="缺少 from")
+    path = _find_file(src)
+    if path is None:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if path.suffix.lower() != ".eddx":
+        raise HTTPException(status_code=400, detail="只有 .eddx 文件可以复制分类")
+    if not targets:
+        targets = [p.name for p in _iter_eddx_paths() if p.name != src]
+    rules = _rules_from_file(src)
+    applied = _apply_rules_to_files(rules, targets, skip=src)
+    return {
+        "from": src,
+        "applied": applied,
+        "total": sum(applied.values()),
+        "colorCount": len(rules["colors"]),
+        "shapeCount": len(rules["shapes"]),
+    }
+
+
 @app.post("/api/upload")
 async def api_upload(files: list[UploadFile] = File(...)):
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -292,7 +611,17 @@ async def api_upload(files: list[UploadFile] = File(...)):
         for k in [k for k in _cache if k[0] == str(target)]:
             _cache.pop(k, None)
         saved.append(name)
-    return {"saved": saved, "skipped": skipped}
+
+    # Auto-apply templates marked "auto" to newly uploaded eddx files.
+    template_applied: dict[str, int] = {}
+    auto_tpls = {n: t for n, t in _load_templates().items() if t.get("auto")}
+    eddx_saved = [n for n in saved if Path(n).suffix.lower() == ".eddx"]
+    if auto_tpls and eddx_saved:
+        for tpl in auto_tpls.values():
+            for target, count in _apply_rules_to_files(tpl, eddx_saved).items():
+                if count:
+                    template_applied[target] = template_applied.get(target, 0) + count
+    return {"saved": saved, "skipped": skipped, "templateApplied": template_applied}
 
 
 @app.get("/api/extract")

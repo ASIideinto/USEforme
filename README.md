@@ -14,9 +14,9 @@
 | Word 修订 | 修订模式（`w:ins`/`w:del`）抽取 + 标记/原稿/终稿三视图 |
 | 多人对比 | 多份 Word 段落对齐对比，快速找出「多人共同关注」段落 |
 | 导出 | Excel 汇总 / 离线单文件 HTML 工作台 / 审阅简报，均支持脱敏 |
-| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + 156 项 `unittest` 回归测试 |
+| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + 180 项 `unittest` 回归测试 |
 
-**当前状态**：功能已完整落地，156 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
+**当前状态**：功能已完整落地，180 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
 
 ## 功能
 
@@ -25,6 +25,14 @@
 - 自动识别文件内的**图例**（图例色块 + 文字），按填充色给每个形状分类：
   前提条件确认 / 自动动作 / 启动过程中小阶段名称 / 手动操作 / 待确定状态或参数 / 备注信息 / 主要阶段名称
   （识别不到时回退内置默认色表）
+- **分类置信度标记**：每个形状/记录带 `categorySource`（`legend` 精确命中图例 / `near` 近似颜色匹配 / `default` 内置默认色表 / `shared` 共用其他文件图例 / `shared-near` 共用图例的近似匹配 / `manual` 手动或模板指定 / `none` 未分类）。`near` / `default` / `shared-near` 为**低置信度**：预览里对应图形显示**黄色虚线描边**、明细徽章显示虚线边框加 `?`，鼠标悬停提示原因，方便人工复核；手动改分类或套用模板后转为高置信度
+- **批量 EDDX 共用图例**：上传多份 EDDX 时，若某份没识别到自己的图例（会回退内置色表），会自动借用同目录其他 EDDX 的图例（仅当其他文件的图例唯一一致时生效，图例冲突时不猜测，避免误分类）
+- **手动分类**（点击预览中的图形弹出分类浮层，可输入新分类或清除恢复自动识别；结果存 `classifications.json`，按文件保存，重启不丢）
+- **分类模板**（页面右上角「分类模板」）：
+  - 把当前 EDDX 的分类规则保存为模板：记录「填充颜色 → 分类」的规则（图例为准、同色冲突自动忽略；手动改过分类的图形只作形状规则，不冲掉颜色规则）与手动分类（按图形 ID）
+  - 勾选「新上传的 EDDX 自动套用」后，新上传的 EDDX 自动套用该模板（上传提示条会显示套用了多少图形）；模板存 `category_templates.json`，可删除
+  - 模板可一键「套用到当前文件」或「套用到所选 EDDX」；已有手动分类优先，不被模板覆盖
+- **复制分类到其他文件**：把当前 EDDX 已确定的分类（自动 + 手动）按图形 ID 与填充颜色复制到所选或其他全部 EDDX
 - `.docx`：解析 `word/document.xml` 与 `word/comments.xml`
   - **批注**：批注内容、批注人、批注时间、锚定原文（commentRangeStart/End 范围内的文字）及所在段落
   - **修订模式**（tracked changes）：抽取 `w:ins` / `w:moveTo`（修订-插入）与 `w:del` / `w:moveFrom`（修订-删除），记录修订人、时间、修订内容及修订后段落全文；被删除的文字不计入正文、标红和批注锚点
@@ -134,6 +142,7 @@ python -m unittest discover -s tests -v
 - `tests/test_api.py`：FastAPI 路由回归（health / files / extract / preview / compare / export / export_html / brief / brief_html / upload / 脱敏 / 错误响应），用 `fastapi.testclient.TestClient` 与合成夹具，不依赖真实样本（需 `httpx`）
 - `tests/test_docx_merge.py`：合并批注与修订 docx（多审阅人合并、底稿无批注时补建 comments 部件/关系/内容类型、保留底稿批注与 commentsExtended、跨多 run 拆分锚定、模糊匹配与整段回退、跳过找不到段落的批注、修订插入内的批注、段内插入/删除、同段多处修订、纯插入新段落、整段删除含段落标记、修订 ID 去重、找不到段落的修订跳过、重叠删除/删除范围内插入/同位置插入冲突检测、独立修改不误报、dry-run 分析、页眉/脚注批注并入与缺部件跳过、接口摘要含冲突数与 400 校验）
 - `tests/test_sync_bundle.py`：离线包同步脚本（源文件筛选排除 `__pycache__`/`.pyc`、`--check` 只读检测、复制并保留离线包专有文件、ZIP 重建与校验、`--no-zip`、CLI 退出码）
+- `tests/test_eddx_classify.py`：EDDX 分类增强（图例/近似色/内置回退的置信度来源、共用图例对形状与记录的更新、自有图例不被覆盖、兄弟图例冲突时禁用共享、模板保存/覆盖/校验/删除、按颜色与形状 ID 套用模板、已有手动分类优先、低置信度图形被模板升级、上传时自动套用与非自动模板不生效、复制分类到所选/全部/同 ID 文件、接口校验）
 - `tests/test_build_exe.py`：exe 打包脚本与冻结态路径（PyInstaller 参数与 hidden imports、`--no-samples`、ZIP 顶层目录与排除 `__pycache__`/`.pyc`、`使用说明.txt`、`--zip-only` / `--no-zip` / 缺产物退出码、`app._resolve_dirs` 在源码运行与 frozen 下的资源目录/数据目录分流）
 - `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
@@ -161,6 +170,8 @@ tests/
   test_*.py                 抽取器 / 批注重复与相似聚类 / Excel 导出 / 离线 HTML / 文档对比 / 审阅简报 / 真实样本回归
 samples/                   本地样本目录（已 gitignore）
 uploads/                   页面「上传文件」保存目录（已 gitignore）
+classifications.json       手动分类覆盖（首次修改分类后生成，已 gitignore）
+category_templates.json    EDDX 分类模板（首次保存模板后生成，已 gitignore）
 output/                    导出的 Excel、离线包与 exe 构建产物（已 gitignore）
 ```
 

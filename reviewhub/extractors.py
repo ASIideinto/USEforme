@@ -59,6 +59,16 @@ DEFAULT_LEGEND = {
 
 LEGEND_CATEGORY_FIELD = "category"
 
+# How a shape got its category (stored as ``categorySource``):
+#   "legend"       exact (fill, line) or fill-only hit in the file's own legend
+#   "near"         fuzzy fill colour match within tolerance  -> LOW confidence
+#   "default"      no file legend; matched the built-in colour table -> LOW confidence
+#   "shared"       borrowed from a sibling eddx's file legend
+#   "shared-near"  fuzzy match against a shared legend -> LOW confidence
+#   "manual"       user override / template / copied from another file
+#   "none"         no category matched (e.g. 未分类, connectors)
+LOW_CONFIDENCE_SOURCES = ("near", "default", "shared-near")
+
 
 def normalize_color(value: str | None) -> str | None:
     """Normalize '#AARRGGBB' / '#RRGGBB' / 'RRGGBB' to '#rrggbb'."""
@@ -337,6 +347,7 @@ def _shape_to_dict(shape: ET.Element) -> dict:
         "blocks": blocks,
         "text": _plain_text(blocks),
         "category": "",
+        "categorySource": "none",
         "kind": "connector" if s_type == "ConnectLine" else "shape",
     }
     if "points" in bbox:
@@ -373,8 +384,9 @@ def load_eddx(path: Path) -> dict:
     for pg in pages:
         shapes = pg["shapes"]
         mapping, fill_map, excluded = _detect_legend(shapes)
-        source = "file legend" if mapping else "built-in default"
-        if not mapping:
+        has_file_legend = bool(mapping)
+        source = "file legend" if has_file_legend else "built-in default"
+        if not has_file_legend:
             mapping = DEFAULT_LEGEND
             fill_map = {k[0]: v for k, v in DEFAULT_LEGEND.items() if k[0] != "#ffffff"}
         legend_info[str(pg["page"])] = {
@@ -384,15 +396,23 @@ def load_eddx(path: Path) -> dict:
         for s in shapes:
             key_colors = (s["fill"] or "", s["line"] or "")
             cat = mapping.get(key_colors, "")
+            cat_source = "legend" if cat else "none"
             if not cat and s["fill"]:
                 cat = mapping.get((s["fill"], "")) or fill_map.get(s["fill"], "")
+                if cat:
+                    cat_source = "legend"
             # Fuzzy fallback: some shapes differ from the legend swatch by a hair
             # (e.g. slight RGB drift). Match on fill colour within a small tolerance.
             if not cat and s["fill"] and fill_map:
                 near = _near_color(s["fill"], fill_map)
                 if near:
                     cat = fill_map[near]
+                    cat_source = "near"
+            if cat and not has_file_legend:
+                # Matched the built-in fallback table, not this file's own legend.
+                cat_source = "default"
             s["category"] = cat
+            s["categorySource"] = cat_source
             s["isLegend"] = s["id"] in excluded
             if s["id"] in excluded:
                 continue
@@ -413,6 +433,7 @@ def load_eddx(path: Path) -> dict:
                 "locatorType": "shape",
                 "shapeType": s["type"],
                 "category": s["category"] or ("连接线" if s["kind"] == "connector" else "未分类"),
+                "categorySource": s["categorySource"] if s["category"] else "none",
                 "fill": s["fill"],
                 "line": s["line"],
                 "x": s["x"], "y": s["y"], "w": s["w"], "h": s["h"],
@@ -440,6 +461,91 @@ def load_eddx(path: Path) -> dict:
         "pages": pages,
         "records": all_records,
     }
+
+
+def _legend_maps_from_categories(
+    categories: dict[str, str],
+) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
+    """Convert ``{"fill|line": category}`` into (exact mapping, fill-only map)."""
+    mapping: dict[tuple[str, str], str] = {}
+    fill_map: dict[str, str] = {}
+    conflict: set[str] = set()
+    for key, cat in (categories or {}).items():
+        fill, _, line = str(key).partition("|")
+        mapping[(fill, line)] = cat
+        if fill and fill != "#ffffff":
+            if fill in fill_map and fill_map[fill] != cat:
+                conflict.add(fill)
+            fill_map[fill] = cat
+    for fill in conflict:
+        fill_map.pop(fill, None)
+    return mapping, fill_map
+
+
+def apply_shared_legend(
+    res: dict, categories: dict[str, str], *, source_files: list[str] | None = None
+) -> int:
+    """Re-categorise an eddx result using another file's legend.
+
+    *categories* uses the same ``"fill|line" -> category`` layout as
+    ``res["legend"][page]["categories"]``.  Only pages that fell back to the
+    built-in colour table are touched (a file with its own legend is never
+    overwritten), and only shapes whose source is ``default`` / ``none`` /
+    ``near``.  Returns the number of shapes whose category changed.
+    """
+    if res.get("type") != "eddx" or not categories:
+        return 0
+    mapping, fill_map = _legend_maps_from_categories(categories)
+    legend = res.get("legend") or {}
+    changed = 0
+    for pg in res.get("pages", []):
+        info = legend.get(str(pg.get("page")))
+        if not info or info.get("source") != "built-in default":
+            continue
+        page_changed = 0
+        for s in pg.get("shapes", []):
+            if s.get("isLegend") or s.get("kind") == "connector":
+                continue
+            if s.get("categorySource") not in ("default", "none", "near"):
+                continue
+            cat = mapping.get((s.get("fill") or "", s.get("line") or ""), "")
+            src = "shared" if cat else "none"
+            if not cat and s.get("fill"):
+                cat = mapping.get((s["fill"], "")) or fill_map.get(s["fill"], "")
+                if cat:
+                    src = "shared"
+            if not cat and s.get("fill") and fill_map:
+                near = _near_color(s["fill"], fill_map)
+                if near:
+                    cat = fill_map[near]
+                    src = "shared-near"
+            if not cat:
+                continue
+            if s.get("category") == cat and s.get("categorySource") == src:
+                continue
+            s["category"] = cat
+            s["categorySource"] = src
+            changed += 1
+            page_changed += 1
+        if page_changed:
+            info["source"] = "shared legend"
+            info["sharedFrom"] = list(source_files or [])
+            info["categories"] = dict(categories)
+
+    if changed:
+        by_loc = {}
+        for pg in res.get("pages", []):
+            for s in pg.get("shapes", []):
+                by_loc[(str(pg.get("page")), str(s.get("id")))] = s
+        for rec in res.get("records", []):
+            if rec.get("locatorType") != "shape":
+                continue
+            s = by_loc.get((str(rec.get("page")), str(rec.get("locator"))))
+            if s is None:
+                continue
+            rec["category"] = s.get("category") or "未分类"
+            rec["categorySource"] = s.get("categorySource", "none")
+    return changed
 
 
 def group_duplicate_comments(records: list[dict]) -> None:

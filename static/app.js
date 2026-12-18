@@ -22,6 +22,7 @@ const state = {
   classifications: {},   // {file: {shapeId: category}} manual overrides
   editingShape: null,    // {page, shapeId, category, x, y} while the category popover is open
   pendingMerge: null,    // docx names awaiting confirmation in the merge preview modal
+  templates: [],         // saved eddx category templates
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -409,6 +410,15 @@ function renderPreview(name) {
         else if (s.type === 'TextBlock') el.style.borderRadius = '0';
         else el.style.borderRadius = '4px';
         el.style.padding = Math.max(2, 4 * scale) + 'px';
+        // Low-confidence auto category (fuzzy colour match / built-in fallback):
+        // yellow dashed outline + tooltip so a human can double-check it.
+        if (s.categorySource === 'near' || s.categorySource === 'default' || s.categorySource === 'shared-near') {
+          el.classList.add('low-conf');
+          const why = s.categorySource === 'near' ? '近似颜色匹配'
+            : s.categorySource === 'shared-near' ? '共用图例的近似颜色匹配'
+            : '内置默认图例（该文件未识别到图例）';
+          el.title = `分类：${s.category || '未分类'}（${why}，低置信度，建议复核）`;
+        }
         renderRunsInto(el, (s.blocks || []).map(b => b.paragraphs), { maxFont: 22 });
 
         if (s.text || s.fill) {
@@ -723,6 +733,243 @@ async function applyClassify(pageNo, shapeId, category) {
   }
 }
 
+/* ---------- category templates (EDDX) ---------- */
+function activeEddx() {
+  return state.active && /\.eddx$/i.test(state.active) ? state.active : null;
+}
+
+function selectedEddx() {
+  return selectedNames().filter(n => /\.eddx$/i.test(n));
+}
+
+async function openTemplateModal() {
+  if (window.__INLINE__) { toast('离线快照不含分类模板功能，请使用本地工作台服务'); return; }
+  const modal = $('#templateModal');
+  if (!modal) return;
+  modal.hidden = false;
+  await renderTemplateModal();
+}
+
+function closeTemplateModal() {
+  const modal = $('#templateModal');
+  if (modal) modal.hidden = true;
+}
+
+async function renderTemplateModal() {
+  const body = $('#tplBody');
+  const sub = $('#tplSubtitle');
+  const stats = $('#tplStats');
+  if (!body) return;
+  try {
+    const d = await api('/api/templates');
+    state.templates = d.templates || [];
+  } catch (e) {
+    state.templates = [];
+  }
+  const active = activeEddx();
+  const sel = selectedEddx();
+  if (sub) sub.textContent = active ? `当前文件：${active}` : '当前文件不是 EDDX';
+  if (stats) {
+    stats.innerHTML = `<span><b>${state.templates.length}</b> 个模板</span>`
+      + `<span>当前文件 <b>${active ? active : '—'}</b></span>`
+      + `<span>所选 EDDX <b>${sel.length}</b> 个</span>`;
+  }
+  body.innerHTML = '';
+
+  // 1) save the current file's rules as a template
+  const saveSec = document.createElement('div');
+  saveSec.className = 'merge-section';
+  const saveTitle = document.createElement('div');
+  saveTitle.className = 'merge-sec-title';
+  saveTitle.textContent = '保存为模板（从当前文件）';
+  saveSec.appendChild(saveTitle);
+  const saveRow = document.createElement('div');
+  saveRow.className = 'tpl-save-row';
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.id = 'tplName';
+  nameInput.placeholder = active ? '模板名称，如：启动流程图模板' : '请先选择一份 .eddx 文件';
+  nameInput.value = active ? `${active.replace(/\.eddx$/i, '')} 模板` : '';
+  nameInput.disabled = !active;
+  const autoLabel = document.createElement('label');
+  const autoCb = document.createElement('input');
+  autoCb.type = 'checkbox';
+  autoCb.id = 'tplAuto';
+  autoLabel.appendChild(autoCb);
+  autoLabel.appendChild(document.createTextNode('新上传的 EDDX 自动套用'));
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn primary';
+  saveBtn.id = 'btnTplSave';
+  saveBtn.textContent = '保存为模板';
+  saveBtn.disabled = !active;
+  saveBtn.addEventListener('click', () => saveTemplate(nameInput.value.trim(), autoCb.checked));
+  saveRow.appendChild(nameInput);
+  saveRow.appendChild(autoLabel);
+  saveRow.appendChild(saveBtn);
+  saveSec.appendChild(saveRow);
+  const saveHint = document.createElement('div');
+  saveHint.className = 'tpl-hint';
+  saveHint.textContent = '模板记录当前文件「填充颜色 → 分类」的规则（同色冲突的规则自动忽略）以及你手动设置的图形分类；套用到其他 EDDX 时，已有的手动分类优先。';
+  saveSec.appendChild(saveHint);
+  body.appendChild(saveSec);
+
+  // 2) saved templates
+  const listSec = document.createElement('div');
+  listSec.className = 'merge-section';
+  const listTitle = document.createElement('div');
+  listTitle.className = 'merge-sec-title';
+  listTitle.textContent = `已有模板（${state.templates.length}）`;
+  listSec.appendChild(listTitle);
+  if (!state.templates.length) {
+    const empty = document.createElement('div');
+    empty.className = 'tpl-empty';
+    empty.textContent = '还没有保存任何模板。先给当前 EDDX 设置好分类，再在上方保存为模板。';
+    listSec.appendChild(empty);
+  } else {
+    for (const t of state.templates) {
+      const row = document.createElement('div');
+      row.className = 'tpl-row';
+      const nm = document.createElement('span');
+      nm.className = 'tpl-name';
+      nm.textContent = t.name;
+      row.appendChild(nm);
+      if (t.auto) {
+        const tag = document.createElement('span');
+        tag.className = 'tpl-auto-tag';
+        tag.textContent = '自动套用';
+        row.appendChild(tag);
+      }
+      const meta = document.createElement('span');
+      meta.className = 'tpl-meta';
+      meta.textContent = `颜色规则 ${t.colorCount} 条 · 形状规则 ${t.shapeCount} 条` + (t.source ? ` · 来自 ${t.source}` : '');
+      row.appendChild(meta);
+      const acts = document.createElement('div');
+      acts.className = 'tpl-actions';
+      const applyCur = document.createElement('button');
+      applyCur.type = 'button';
+      applyCur.className = 'mini-btn';
+      applyCur.textContent = '套用到当前文件';
+      applyCur.disabled = !active;
+      applyCur.addEventListener('click', () => applyTemplate(t.name, active ? [active] : []));
+      const applySel = document.createElement('button');
+      applySel.type = 'button';
+      applySel.className = 'mini-btn';
+      applySel.textContent = '套用到所选 EDDX';
+      applySel.disabled = !sel.length;
+      applySel.addEventListener('click', () => applyTemplate(t.name, sel));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'mini-btn';
+      del.textContent = '删除';
+      del.addEventListener('click', () => deleteTemplate(t.name));
+      acts.appendChild(applyCur);
+      acts.appendChild(applySel);
+      acts.appendChild(del);
+      row.appendChild(acts);
+      listSec.appendChild(row);
+    }
+  }
+  body.appendChild(listSec);
+
+  // 3) copy current file's classification to other eddx files
+  const copySec = document.createElement('div');
+  copySec.className = 'merge-section';
+  const copyTitle = document.createElement('div');
+  copyTitle.className = 'merge-sec-title';
+  copyTitle.textContent = '复制分类到其他文件';
+  copySec.appendChild(copyTitle);
+  const copyRow = document.createElement('div');
+  copyRow.className = 'tpl-copy-row';
+  const copySel = document.createElement('button');
+  copySel.type = 'button';
+  copySel.className = 'mini-btn';
+  const selOthers = sel.filter(n => n !== active);
+  copySel.textContent = `复制到所选 EDDX（${selOthers.length} 个）`;
+  copySel.disabled = !active || !selOthers.length;
+  copySel.addEventListener('click', () => copyClassify(selOthers));
+  const copyAll = document.createElement('button');
+  copyAll.type = 'button';
+  copyAll.className = 'mini-btn';
+  copyAll.textContent = '复制到其他全部 EDDX';
+  copyAll.disabled = !active;
+  copyAll.addEventListener('click', () => copyClassify([]));
+  const copyHint = document.createElement('span');
+  copyHint.className = 'tpl-meta';
+  copyHint.textContent = '按图形 ID 与填充颜色，把当前文件已确定的分类（自动 + 手动）套到其他 EDDX';
+  copyRow.appendChild(copySel);
+  copyRow.appendChild(copyAll);
+  copyRow.appendChild(copyHint);
+  copySec.appendChild(copyRow);
+  body.appendChild(copySec);
+}
+
+async function refreshAfterClassChange() {
+  state.previews.clear();
+  await refreshAll();
+  await renderTemplateModal();
+}
+
+async function saveTemplate(name, auto) {
+  const file = activeEddx();
+  if (!file) { toast('请先在左侧选择一份 .eddx 文件'); return; }
+  if (!name) { toast('请输入模板名称'); return; }
+  try {
+    const res = await api('/api/templates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, file, auto }),
+    });
+    toast(`${res.overwritten ? '已更新' : '已保存'}模板「${res.name}」：颜色规则 ${res.colorCount} 条、形状规则 ${res.shapeCount} 条` + (res.auto ? '（新上传自动套用）' : ''));
+    await renderTemplateModal();
+  } catch (e) {
+    toast('保存模板失败：' + e.message);
+  }
+}
+
+async function applyTemplate(name, files) {
+  if (!files.length) { toast('请先勾选要套用的 .eddx 文件'); return; }
+  try {
+    const res = await api('/api/templates/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, files }),
+    });
+    const parts = Object.entries(res.applied || {}).map(([f, n]) => `${f}：${n} 个图形`);
+    toast(`已套用模板「${name}」，共 ${res.total} 个图形` + (parts.length ? `（${parts.join('，')}）` : ''));
+    await refreshAfterClassChange();
+  } catch (e) {
+    toast('套用模板失败：' + e.message);
+  }
+}
+
+async function deleteTemplate(name) {
+  try {
+    await api('/api/templates?name=' + encodeURIComponent(name), { method: 'DELETE' });
+    toast(`已删除模板「${name}」`);
+    await renderTemplateModal();
+  } catch (e) {
+    toast('删除模板失败：' + e.message);
+  }
+}
+
+async function copyClassify(targets) {
+  const file = activeEddx();
+  if (!file) { toast('请先在左侧选择一份 .eddx 文件'); return; }
+  try {
+    const res = await api('/api/classify/copy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: file, to: targets }),
+    });
+    const parts = Object.entries(res.applied || {}).map(([f, n]) => `${f}：${n} 个图形`);
+    toast(`已把「${file}」的分类复制到 ${Object.keys(res.applied || {}).length} 个文件（共 ${res.total} 个图形）` + (parts.length ? `：${parts.join('，')}` : ''));
+    await refreshAfterClassChange();
+  } catch (e) {
+    toast('复制分类失败：' + e.message);
+  }
+}
+
 /* ---------- records ---------- */
 function filteredRecords() {
   const kw = state.search.trim().toLowerCase();
@@ -866,6 +1113,13 @@ function renderRecords() {
     top.className = 'record-top';
     const cat = document.createElement('span');
     cat.className = 'badge cat-' + r.category;
+    if (r.categorySource === 'near' || r.categorySource === 'default' || r.categorySource === 'shared-near') {
+      cat.classList.add('low-conf');
+      const why = r.categorySource === 'near' ? '近似颜色匹配'
+        : r.categorySource === 'shared-near' ? '共用图例的近似颜色匹配'
+        : '内置默认图例（该文件未识别到图例）';
+      cat.title = `低置信度分类（${why}），建议点击图形手动复核`;
+    }
     cat.textContent = r.category;
     top.appendChild(cat);
     const id = document.createElement('span');
@@ -1585,10 +1839,14 @@ function bindEvents() {
     try {
       const res = await api('/api/upload', { method: 'POST', body: fd });
       await loadFiles();
-      for (const n of res.saved || []) state.selected.add(n);
+      for (const n of res.saved || []) { state.selected.add(n); state.previews.delete(n); }
       if (res.saved && res.saved.length) {
         state.active = res.saved[0];
-        toast(`已上传 ${res.saved.length} 个文件` + (res.skipped.length ? `，忽略 ${res.skipped.length} 个不支持的文件` : ''));
+        const applied = res.templateApplied || {};
+        const tplCount = Object.values(applied).reduce((a, b) => a + b, 0);
+        toast(`已上传 ${res.saved.length} 个文件`
+          + (res.skipped && res.skipped.length ? `，忽略 ${res.skipped.length} 个不支持的文件` : '')
+          + (tplCount ? `，已自动套用分类模板（${tplCount} 个图形）` : ''));
       } else {
         toast('没有可识别的文件（仅支持 eddx / docx / pdf）');
       }
@@ -1751,6 +2009,18 @@ function bindEvents() {
   const mergeModal = $('#mergeModal');
   if (mergeModal) mergeModal.addEventListener('click', (ev) => {
     if (ev.target === mergeModal) { mergeModal.hidden = true; state.pendingMerge = null; }
+  });
+
+  const btnTemplates = $('#btnTemplates');
+  if (btnTemplates) btnTemplates.addEventListener('click', () => openTemplateModal());
+  const btnTplClose = $('#btnTplClose');
+  if (btnTplClose) btnTplClose.addEventListener('click', closeTemplateModal);
+  const templateModal = $('#templateModal');
+  if (templateModal) templateModal.addEventListener('click', (ev) => {
+    if (ev.target === templateModal) closeTemplateModal();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeTemplateModal();
   });
 
   document.querySelectorAll('.filters .chip').forEach((chip) => {

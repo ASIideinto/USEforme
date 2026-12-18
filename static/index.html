@@ -25,6 +25,7 @@
       <button id="btnBrief" class="btn ghost">导出简报</button>
       <button id="btnResponse" class="btn ghost">导出答复表</button>
       <button id="btnMergeDocx" class="btn ghost" title="把所选多份 .docx 的批注与修订（插入/删除）合并到同一份 docx（以列表第一份勾选的 docx 为底稿，保留底稿版式）">合并批注·修订</button>
+      <button id="btnTemplates" class="btn ghost" title="分类模板：把当前 EDDX 的分类规则存成模板、套用到其他 EDDX，或把当前文件的分类一键复制到其他 EDDX">分类模板</button>
       <button id="btnExport" class="btn primary">导出 Excel</button>
     </div>
   </header>
@@ -132,6 +133,21 @@
         </div>
       </div>
       <div id="mergeBody" class="merge-body"></div>
+    </div>
+  </div>
+
+  <div id="templateModal" class="modal-mask" hidden>
+    <div class="modal tpl-modal" role="dialog" aria-modal="true" aria-label="分类模板">
+      <div class="compare-head">
+        <div class="compare-heading">
+          <div class="compare-title">分类模板 <span id="tplSubtitle" class="muted"></span></div>
+          <div id="tplStats" class="compare-stats"></div>
+        </div>
+        <div class="compare-actions">
+          <button id="btnTplClose" class="mini-btn">关闭</button>
+        </div>
+      </div>
+      <div id="tplBody" class="merge-body"></div>
     </div>
   </div>
 
