@@ -61,6 +61,7 @@ W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 COMMENTS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+COMMENTS_EX_REL = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
 COMMENTS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
 COMMENTS_EX_CT = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"
@@ -69,6 +70,10 @@ COMMENTS_EX_CT = (
 COMMENTS_SKELETON = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     f'<w:comments xmlns:w="{W}"></w:comments>'
+)
+COMMENTS_EX_SKELETON = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w15:commentsEx xmlns:w15="{W15}"></w15:commentsEx>'
 )
 RELS_SKELETON = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -311,17 +316,54 @@ def _read_comments_meta(xml_bytes: bytes) -> dict[str, dict]:
         if cid is None:
             continue
         paras: list[str] = []
+        para_ids: list[str] = []
         for p in c.findall(_q("p")):
             parts: list[str] = []
             for t in p.iter(_q("t")):
                 parts.append(t.text or "")
             paras.append("".join(parts))
+            pid = p.get(f"{{{W14}}}paraId")
+            if pid:
+                para_ids.append(pid.upper())
         out[cid] = {
             "author": _attr(c, "author") or "",
             "date": _attr(c, "date") or "",
             "initials": _attr(c, "initials") or "",
             "note": "\n".join(paras).strip(),
+            "paraId": para_ids[-1] if para_ids else "",
+            "paraIds": para_ids,
         }
+    return out
+
+
+def _read_comments_ext(xml_bytes: bytes, meta: dict[str, dict]) -> dict[str, dict]:
+    """Map comment id -> ``{parent, done}`` from ``word/commentsExtended.xml``."""
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        return {}
+    para_to_cid: dict[str, str] = {}
+    for cid, m in meta.items():
+        for pid in m.get("paraIds") or ([m["paraId"]] if m.get("paraId") else []):
+            para_to_cid[pid.upper()] = cid
+    ex: dict[str, tuple[str | None, bool]] = {}
+    for el in root.findall(f"{{{W15}}}commentEx"):
+        pid = (el.get(f"{{{W15}}}paraId") or "").upper()
+        if not pid:
+            continue
+        parent = (el.get(f"{{{W15}}}paraIdParent") or "").upper() or None
+        done = (el.get(f"{{{W15}}}done") or "").strip().lower() in ("1", "true", "on")
+        ex[pid] = (parent, done)
+    out: dict[str, dict] = {}
+    for cid, m in meta.items():
+        for pid in m.get("paraIds") or ([m["paraId"]] if m.get("paraId") else []):
+            if pid.upper() in ex:
+                parent_pid, done = ex[pid.upper()]
+                parent_cid = para_to_cid.get(parent_pid) if parent_pid else None
+                if parent_cid == cid:
+                    parent_cid = None
+                out[cid] = {"parent": parent_cid, "done": done}
+                break
     return out
 
 
@@ -416,6 +458,8 @@ def _collect_source_comments(path: Path) -> list[dict]:
         if "word/document.xml" not in names or "word/comments.xml" not in names:
             return []
         meta = _read_comments_meta(z.read("word/comments.xml"))
+        has_ext = "word/commentsExtended.xml" in names
+        ext = _read_comments_ext(z.read("word/commentsExtended.xml"), meta) if has_ext else {}
         parsed_parts: list[tuple[str, list[ET.Element], dict[str, dict]]] = []
         for part in sorted(n for n in names if _is_comment_part(n)):
             raw = z.read(part)
@@ -444,6 +488,7 @@ def _collect_source_comments(path: Path) -> list[dict]:
                 continue
             seen.add(cid)
             plain = a["para_text"]
+            ex_info = ext.get(cid, {})
             out.append({
                 "cid": cid,
                 "author": m["author"],
@@ -457,6 +502,10 @@ def _collect_source_comments(path: Path) -> list[dict]:
                 "end": a["end"],
                 "anchor_text": plain[a["start"]:a["end"]].strip(),
                 "para_count": len(paras),
+                "para_id": m.get("paraId", ""),
+                "parent_cid": ex_info.get("parent"),
+                "done": ex_info.get("done"),
+                "has_ext": has_ext,
             })
     return out
 
@@ -687,6 +736,19 @@ def _ensure_comments_rel(rels_xml: str) -> str:
             + "</Relationships>"
             + rels_xml[rels_xml.rfind("/>") + 2:]
         )
+    idx = rels_xml.rfind("</Relationships>")
+    if idx == -1:
+        return rels_xml
+    return rels_xml[:idx] + entry + rels_xml[idx:]
+
+
+def _ensure_rel(rels_xml: str, rel_type: str, target: str) -> str:
+    """Ensure a relationship to *target* of *rel_type* exists in *rels_xml*."""
+    if f'Target="{target}"' in rels_xml:
+        return rels_xml
+    ids = [int(m) for m in re.findall(r'Id="rId(\d+)"', rels_xml)]
+    new_id = f"rId{max(ids, default=0) + 1}"
+    entry = f'<Relationship Id="{new_id}" Type="{rel_type}" Target="{target}"/>'
     idx = rels_xml.rfind("</Relationships>")
     if idx == -1:
         return rels_xml
@@ -1620,6 +1682,7 @@ def merge_docx_comments(
         "revSkipped": [],
         "revAuthors": [],
         "conflicts": [],
+        "threadLinked": 0,
     }
 
     doc_text = entries["word/document.xml"].decode("utf-8")
@@ -1703,7 +1766,19 @@ def merge_docx_comments(
             stats["perFile"][src.name] = 0
             continue
 
-        for c in comments:
+        # Merge parents before replies so a reply can point at its new parent paraId.
+        src_by_cid = {c["cid"]: c for c in comments}
+
+        def _thread_depth(c: dict) -> int:
+            d, cur, seen = 0, c, set()
+            while cur.get("parent_cid") and cur["parent_cid"] in src_by_cid and cur["cid"] not in seen:
+                seen.add(cur["cid"])
+                cur = src_by_cid[cur["parent_cid"]]
+                d += 1
+            return d
+
+        src_map: dict[str, tuple[int, str | None]] = {}
+        for c in sorted(comments, key=_thread_depth):
             target, reason = _resolve_comment_target(c, base_paras, base_texts, extra_parts)
             if target is None:
                 stats["skipped"].append({
@@ -1734,16 +1809,30 @@ def merge_docx_comments(
                 target["pd"]["texts"][target["pi"]] = _para_plain(p)
 
             para_id: str | None = None
+            if ex_root is None and (c.get("has_ext") or c.get("parent_cid")):
+                # The base had no commentsExtended.xml but this source carries
+                # reply metadata: create the part so threads survive the merge.
+                ex_text = COMMENTS_EX_SKELETON
+                ex_root = ET.fromstring(ex_text)
             if ex_root is not None:
                 seed = f"{src.name}|{c['author']}|{c['note']}|{c['cid']}|{target['pi']}"
                 para_id = _new_para_id(seed, used_para_ids)
             comments_root.append(_build_comment_element(cid, c, para_id))
             if ex_root is not None and para_id:
-                ET.SubElement(
-                    ex_root,
-                    f"{{{W15}}}commentEx",
-                    {f"{{{W15}}}paraId": para_id, f"{{{W15}}}done": "0"},
-                )
+                ex_attrs = {
+                    f"{{{W15}}}paraId": para_id,
+                    f"{{{W15}}}done": "1" if c.get("done") else "0",
+                }
+                parent_pid = None
+                if c.get("parent_cid"):
+                    mapped = src_map.get(c["parent_cid"])
+                    if mapped and mapped[1]:
+                        parent_pid = mapped[1]
+                if parent_pid:
+                    ex_attrs[f"{{{W15}}}paraIdParent"] = parent_pid
+                    stats["threadLinked"] = stats.get("threadLinked", 0) + 1
+                ET.SubElement(ex_root, f"{{{W15}}}commentEx", ex_attrs)
+            src_map[c["cid"]] = (cid, para_id)
 
             stats["merged"] += 1
             merged_here += 1
@@ -1764,7 +1853,10 @@ def merge_docx_comments(
 
     rels_name = "word/_rels/document.xml.rels"
     rels_text = entries.get(rels_name, RELS_SKELETON.encode("utf-8")).decode("utf-8")
-    entries[rels_name] = _ensure_comments_rel(rels_text).encode("utf-8")
+    rels_text = _ensure_comments_rel(rels_text)
+    if ex_root is not None:
+        rels_text = _ensure_rel(rels_text, COMMENTS_EX_REL, "commentsExtended.xml")
+    entries[rels_name] = rels_text.encode("utf-8")
 
     ct_name = "[Content_Types].xml"
     if ct_name in entries:
@@ -1809,4 +1901,5 @@ def summarize_merge(stats: dict) -> dict:
         "revAuthors": stats.get("revAuthors", []),
         "conflicts": len(conflicts),
         "conflictPreview": conflicts[:5],
+        "threadLinked": stats.get("threadLinked", 0),
     }

@@ -66,6 +66,10 @@
         <button class="chip" data-filter="similar">相似批注</button>
         <button class="chip" data-filter="revision">修订</button>
         <button class="chip" data-filter="note">备注信息</button>
+        <button class="chip" data-filter="thread" title="仅看带回复的批注线程（主批注与回复）">批注线程</button>
+        <button class="chip" data-filter="st:待处理" title="仅看处理状态为「待处理」的批注">待处理</button>
+        <button class="chip" data-filter="st:已处理" title="仅看处理状态为「已处理」的批注">已处理</button>
+        <button class="chip" data-filter="st:需复核" title="仅看处理状态为「需复核」的批注">需复核</button>
         <input id="searchInput" placeholder="搜索文本 / 批注 / 修订 / 批注人 / ID">
       </div>
       <div class="similar-level" id="similarLevelBox" title="相似批注聚类严格度：严格合并更少，宽松合并更多">
@@ -74,6 +78,7 @@
         <button class="chip active" data-similar="standard">标准</button>
         <button class="chip" data-similar="loose">宽松</button>
       </div>
+      <div class="status-progress" id="statusProgress" hidden></div>
       <div id="recordList" class="record-list"></div>
     </aside>
   </main>

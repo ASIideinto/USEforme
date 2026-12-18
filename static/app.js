@@ -17,7 +17,7 @@ const state = {
   diffFilter: 'all',
   revMode: 'markup',
   similarLevel: 'standard',
-  dispositions: {},
+  dispositions: loadDispositions(),
   audit: {},
   classifications: {},   // {file: {shapeId: category}} manual overrides
   editingShape: null,    // {page, shapeId, category, x, y} while the category popover is open
@@ -26,6 +26,25 @@ const state = {
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
+
+/* ---------- disposition persistence (review workflow state) ---------- */
+const DISPO_STORE_KEY = 'reviewhub.dispositions.v1';
+
+function loadDispositions() {
+  try {
+    const raw = localStorage.getItem(DISPO_STORE_KEY);
+    const data = raw ? JSON.parse(raw) : {};
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveDispositions() {
+  try {
+    localStorage.setItem(DISPO_STORE_KEY, JSON.stringify(state.dispositions));
+  } catch (_) { /* storage disabled (private mode / quota) */ }
+}
 
 function inlineApi(path) {
   const data = window.__INLINE__;
@@ -582,7 +601,10 @@ function renderDocxPreview(pv, wrap, title) {
         outer.className = 'comment-anchor';
         outer.dataset.locator = commentMap[cid].locator || ('comment-' + cid);
         const info = commentMap[cid];
-        outer.title = `${info.author || '批注'}${info.date ? ' · ' + info.date : ''}：${info.note || ''}`;
+        let tip = `${info.author || '批注'}${info.date ? ' · ' + info.date : ''}：${info.note || ''}`;
+        if (info.replies > 0) tip += `（该线程另有 ${info.replies} 条回复）`;
+        if (info.done) tip += '（线程已解决）';
+        outer.title = tip;
         outer.appendChild(el);
         p.appendChild(outer);
       } else {
@@ -980,6 +1002,11 @@ function filteredRecords() {
     if (state.filter === 'similar' && !r.similarGroup) return false;
     if (state.filter === 'revision' && r.locatorType !== 'revision') return false;
     if (state.filter === 'note' && r.category !== '备注信息') return false;
+    if (state.filter === 'thread' && !(r.locatorType === 'comment' && (r.threadParent || r.threadReplies > 0))) return false;
+    if (state.filter.startsWith('st:')) {
+      if (r.locatorType !== 'comment') return false;
+      if (getDisposition(r.key).status !== state.filter.slice(3)) return false;
+    }
     if (kw) {
       const hay = `${r.text} ${r.markedText} ${r.category} ${r.locator} ${r.file} ${r.note || ''} ${r.author || ''} ${r.anchorText || ''} ${r.revisionText || ''} ${(r.similarTexts || []).join(' ')}`.toLowerCase();
       if (!hay.includes(kw)) return false;
@@ -1024,7 +1051,10 @@ function buildDispositionControls(rec) {
     const d = getDisposition(key);
     d.status = sel.value;
     state.dispositions[key] = d;
+    saveDispositions();
     syncBadge();
+    updateStatusProgress();
+    if (state.filter.startsWith('st:')) renderRecords();
   });
 
   const input = document.createElement('input');
@@ -1037,6 +1067,7 @@ function buildDispositionControls(rec) {
     const d = getDisposition(key);
     d.disposition = input.value;
     state.dispositions[key] = d;
+    saveDispositions();
   });
 
   wrap.appendChild(badge);
@@ -1070,6 +1101,8 @@ function buildAuditControls(rec) {
     const d = getDisposition(rec.key);
     d.status = sug.suggestedStatus;
     state.dispositions[rec.key] = d;
+    saveDispositions();
+    updateStatusProgress();
     // re-render this card's disposition badge + select
     const card = adopt.closest('.record-card');
     if (card) {
@@ -1090,12 +1123,53 @@ function buildAuditControls(rec) {
   return wrap;
 }
 
+function updateStatusProgress() {
+  const box = $('#statusProgress');
+  if (!box) return;
+  const comments = state.records.filter((r) => r.file === state.active && r.locatorType === 'comment');
+  if (!comments.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const counts = { '待处理': 0, '已处理': 0, '需复核': 0 };
+  comments.forEach((r) => {
+    const s = getDisposition(r.key).status;
+    counts[s] = (counts[s] || 0) + 1;
+  });
+  const total = comments.length;
+  const done = counts['已处理'];
+  const pct = (n) => Math.round((n / total) * 1000) / 10;
+  box.hidden = false;
+  box.innerHTML = '';
+  const label = document.createElement('span');
+  label.className = 'status-progress-label';
+  label.textContent = `批注处理进度：已处理 ${done}/${total}`;
+  const bar = document.createElement('span');
+  bar.className = 'status-progress-bar';
+  bar.title = `待处理 ${counts['待处理']} · 已处理 ${done} · 需复核 ${counts['需复核']}`;
+  [['done', counts['已处理']], ['review', counts['需复核']], ['pending', counts['待处理']]].forEach(([cls, n]) => {
+    if (!n) return;
+    const seg = document.createElement('span');
+    seg.className = 'seg seg-' + cls;
+    seg.style.width = pct(n) + '%';
+    bar.appendChild(seg);
+  });
+  const detail = document.createElement('span');
+  detail.className = 'status-progress-detail muted';
+  detail.textContent = `待处理 ${counts['待处理']} · 需复核 ${counts['需复核']}`;
+  box.appendChild(label);
+  box.appendChild(bar);
+  box.appendChild(detail);
+}
+
 function renderRecords() {
   const list = $('#recordList');
   list.innerHTML = '';
   const rows = filteredRecords();
   const activeCount = state.records.filter(r => r.file === state.active).length;
   $('#recordCount').textContent = `${rows.length} / ${activeCount} 条`;
+  updateStatusProgress();
   if (!rows.length) {
     const div = document.createElement('div');
     div.className = 'empty';
@@ -1107,6 +1181,9 @@ function renderRecords() {
   rows.forEach((r) => {
     const card = document.createElement('div');
     card.className = 'record-card' + (state.selectedKey === r.key ? ' active' : '');
+    if (r.locatorType === 'comment' && r.threadDepth > 0) {
+      card.classList.add('rec-reply', 'rec-reply-' + Math.min(r.threadDepth, 3));
+    }
     card.dataset.key = r.key;
 
     const top = document.createElement('div');
@@ -1142,6 +1219,27 @@ function renderRecords() {
       sim.textContent = `相似批注×${r.similarCount}（S${r.similarGroup}）`;
       sim.title = (r.similarTexts || []).join(' / ');
       top.appendChild(sim);
+    }
+    if (r.locatorType === 'comment' && r.threadParent) {
+      const rep = document.createElement('span');
+      rep.className = 'badge badge-reply';
+      rep.textContent = '↳ 回复';
+      rep.title = '该批注是对主批注的回复（Word 批注线程）';
+      top.appendChild(rep);
+    }
+    if (r.locatorType === 'comment' && r.threadReplies > 0) {
+      const th = document.createElement('span');
+      th.className = 'badge badge-thread';
+      th.textContent = `批注线程×${r.threadReplies + 1}`;
+      th.title = `主批注下有 ${r.threadReplies} 条回复`;
+      top.appendChild(th);
+    }
+    if (r.locatorType === 'comment' && r.threadDone) {
+      const dn = document.createElement('span');
+      dn.className = 'badge badge-thread-done';
+      dn.textContent = '线程已解决';
+      dn.title = 'Word 中该批注线程已标记为完成（w15:done=1）';
+      top.appendChild(dn);
     }
     card.appendChild(top);
 

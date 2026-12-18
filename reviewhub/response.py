@@ -45,6 +45,11 @@ def build_response(records: list[dict], dispositions: dict[str, dict] | None = N
             "similarCount": r.get("similarCount", 0),
             "status": status,
             "disposition": disp.get("disposition", ""),
+            "threadRoot": r.get("threadRoot"),
+            "threadParent": r.get("threadParent"),
+            "threadDepth": r.get("threadDepth", 0),
+            "threadReplies": r.get("threadReplies", 0),
+            "threadDone": bool(r.get("threadDone")),
         })
 
     by_status = {s: sum(1 for row in rows if row["status"] == s) for s in STATUSES}
@@ -88,13 +93,21 @@ def render_response_html(response: dict, title: str = "审阅答复表") -> str:
                 f"<div class='sug'>建议：<span class='status {sug_cls}'>{_esc(r['suggestedStatus'])}</span>"
                 f"<span class='meta'>{_esc(r.get('auditReason', ''))}</span></div>"
             )
+        reply_html = ""
+        thread_meta = ""
+        if r.get("threadDepth", 0) > 0:
+            reply_html = "<span class='reply-tag'>↳ 回复</span> "
+        if r.get("threadReplies", 0) > 0:
+            thread_meta += f"<div class='meta'>线程：共 {int(r['threadReplies'])} 条回复</div>"
+        if r.get("threadDone"):
+            thread_meta += "<div class='meta'>线程已标记为已解决</div>"
         row_html.append(
             "<tr>"
             f"<td class='c'>{i}</td>"
             f"<td>{_esc(r['file'])}<div class='meta'>P{r['page']} · {_esc(str(r['locator']))}</div></td>"
             f"<td>{_esc(r['author'] or '（未知）')}<div class='meta'>{_esc(r.get('commentDate', ''))}</div></td>"
-            f"<td class='note-cell'>{_esc(r['note'] or '（空批注）')}"
-            f"<div class='meta'>原文：{_esc(r.get('anchorText') or r.get('text') or '（未锚定）')}</div></td>"
+            f"<td class='note-cell'>{reply_html}{_esc(r['note'] or '（空批注）')}"
+            f"<div class='meta'>原文：{_esc(r.get('anchorText') or r.get('text') or '（未锚定）')}</div>{thread_meta}</td>"
             f"<td class='c'><span class='status {cls}'>{_esc(status)}</span>{sug_html}</td>"
             f"<td class='disp'>{disp}</td>"
             "</tr>"
@@ -132,6 +145,7 @@ def render_response_html(response: dict, title: str = "审阅答复表") -> str:
   .status.review {{ background:#fdf2f8; color:#be185d; border:1px solid #fbcfe8; }}
   .sug {{ margin-top:5px; font-size:11px; }}
   .sug .status {{ margin-right:5px; }}
+  .reply-tag {{ display:inline-block; background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe; border-radius:5px; padding:0 6px; font-size:11px; margin-right:4px; }}
   footer {{ text-align:center; color:var(--muted); font-size:12px; margin-top:8px; }}
   @media print {{ body{{background:#fff}} }}
 </style>

@@ -122,7 +122,13 @@ def build_docx(
             ex = [f'<w15:commentsEx xmlns:w15="{W15_NS}" xmlns:w14="{W14_NS}">']
             for a in annotations:
                 if a.get("paraId"):
-                    ex.append(f'<w15:commentEx w15:paraId="{a["paraId"]}" w15:done="0"/>')
+                    attrs = (
+                        f' w15:paraId="{a["paraId"]}"'
+                        f' w15:done="{"1" if a.get("done") else "0"}"'
+                    )
+                    if a.get("parentParaId"):
+                        attrs += f' w15:paraIdParent="{a["parentParaId"]}"'
+                    ex.append(f"<w15:commentEx{attrs}/>")
             ex.append("</w15:commentsEx>")
             parts["word/commentsExtended.xml"] = "".join(ex).encode("utf-8")
             rels.append(

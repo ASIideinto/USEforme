@@ -9,6 +9,8 @@ from pathlib import Path
 from .extractors import is_red, normalize_color
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
 
 # tracked-change wrappers: w:ins / w:moveTo are insertions, w:del / w:moveFrom deletions
 _REVISION_KIND = {
@@ -117,18 +119,121 @@ def _parse_comments(z: zipfile.ZipFile) -> dict[str, dict]:
         return {}
     root = ET.fromstring(z.read("word/comments.xml"))
     out: dict[str, dict] = {}
+    para_to_cid: dict[str, str] = {}
     for c in root.findall(_q("comment")):
         cid = _attr(c, "id")
         if cid is None:
             continue
         paras = ["".join(p.itertext()).strip() for p in c.findall(_q("p"))]
         note = "\n".join(p for p in paras if p).strip()
+        para_ids = []
+        for p in c.findall(_q("p")):
+            pid = p.get(f"{{{W14}}}paraId")
+            if pid:
+                pid = pid.upper()
+                para_ids.append(pid)
+                para_to_cid[pid] = cid
         out[cid] = {
             "author": _attr(c, "author") or "",
             "date": _fmt_date(_attr(c, "date")),
             "note": note,
+            "paraId": para_ids[-1] if para_ids else "",
+            "parentCid": None,
+            "done": False,
+            "threadRoot": None,
+            "threadDepth": 0,
+            "threadReplies": 0,
         }
+    _apply_comment_threads(z, out, para_to_cid)
     return out
+
+
+def _apply_comment_threads(
+    z: zipfile.ZipFile, meta: dict[str, dict], para_to_cid: dict[str, str]
+) -> None:
+    """Resolve Word comment reply threads from ``word/commentsExtended.xml``.
+
+    Word 2013+/WPS stores reply relationships in ``commentsExtended.xml``:
+    each ``w15:commentEx`` references the paraId of a comment paragraph and
+    (for replies) ``w15:paraIdParent`` pointing at the parent comment's paraId.
+    The information is folded into *meta* in place: ``parentCid``, ``done``,
+    ``threadRoot`` (locator of the root comment when the comment takes part in
+    a thread), ``threadDepth`` (0 = root, 1+ = reply) and ``threadReplies``
+    (number of replies under a root).
+    """
+    if "word/commentsExtended.xml" not in z.namelist():
+        return
+    try:
+        root = ET.fromstring(z.read("word/commentsExtended.xml"))
+    except ET.ParseError:
+        return
+    ex: dict[str, tuple[str | None, bool]] = {}
+    for el in root.findall(f"{{{W15}}}commentEx"):
+        pid = (el.get(f"{{{W15}}}paraId") or "").upper()
+        if not pid:
+            continue
+        parent = (el.get(f"{{{W15}}}paraIdParent") or "").upper() or None
+        done = (el.get(f"{{{W15}}}done") or "").strip().lower() in ("1", "true", "on")
+        ex[pid] = (parent, done)
+
+    for cid, m in meta.items():
+        # A comment may span several paragraphs; its commentEx entry normally
+        # keys the last one. Try every paragraph paraId of the comment.
+        found = None
+        for pid, mapped in para_to_cid.items():
+            if mapped == cid and pid in ex:
+                found = ex[pid]
+                if pid == m.get("paraId"):
+                    break
+        if found is None:
+            continue
+        parent_pid, done = found
+        m["done"] = done
+        if parent_pid:
+            parent_cid = para_to_cid.get(parent_pid)
+            if parent_cid and parent_cid != cid:
+                m["parentCid"] = parent_cid
+
+    def root_of(cid: str) -> str:
+        seen: set[str] = set()
+        cur = cid
+        while meta.get(cur, {}).get("parentCid") and cur not in seen:
+            seen.add(cur)
+            nxt = meta[cur]["parentCid"]
+            if nxt not in meta:
+                break
+            cur = nxt
+        return cur
+
+    roots = {cid: root_of(cid) for cid in meta}
+    depth: dict[str, int] = {}
+    for cid in meta:
+        d, cur, seen = 0, cid, set()
+        while meta.get(cur, {}).get("parentCid") and cur not in seen:
+            seen.add(cur)
+            cur = meta[cur]["parentCid"]
+            if cur not in meta:
+                break
+            d += 1
+        depth[cid] = d
+
+    replies: dict[str, int] = {}
+    members: dict[str, list[str]] = {}
+    for cid, root_cid in roots.items():
+        members.setdefault(root_cid, []).append(cid)
+        if root_cid != cid:
+            replies[root_cid] = replies.get(root_cid, 0) + 1
+    raw_done = {cid: bool(m.get("done")) for cid, m in meta.items()}
+
+    for cid, m in meta.items():
+        root_cid = roots[cid]
+        n_replies = replies.get(cid, 0) if root_cid == cid else 0
+        m["threadDepth"] = depth[cid]
+        m["threadReplies"] = n_replies
+        if depth[cid] > 0 or n_replies > 0:
+            m["threadRoot"] = f"comment-{root_cid}"
+        # A thread counts as resolved when any member (root or reply) is marked done.
+        m["done"] = any(raw_done.get(x, False) for x in members.get(root_cid, [cid]))
 
 
 def _iter_paragraph_events(el: ET.Element, rev: dict | None = None):
@@ -409,6 +514,11 @@ def load_docx(path: Path) -> dict:
             "commentGroup": None,
             "commentCount": 1,
             "anchorRevTypes": anchor_rev_types,
+            "threadRoot": meta.get("threadRoot"),
+            "threadParent": f"comment-{meta['parentCid']}" if meta.get("parentCid") else None,
+            "threadDepth": meta.get("threadDepth", 0),
+            "threadReplies": meta.get("threadReplies", 0),
+            "threadDone": bool(meta.get("done")),
         })
         preview_comments[cid] = {
             "id": cid,
@@ -417,6 +527,11 @@ def load_docx(path: Path) -> dict:
             "date": meta["date"],
             "note": meta["note"],
             "anchor": anchor,
+            "root": meta.get("threadRoot"),
+            "parent": f"comment-{meta['parentCid']}" if meta.get("parentCid") else None,
+            "depth": meta.get("threadDepth", 0),
+            "replies": meta.get("threadReplies", 0),
+            "done": bool(meta.get("done")),
         }
 
     return {

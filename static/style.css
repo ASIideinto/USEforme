@@ -219,6 +219,20 @@ button { font-family: inherit; cursor: pointer; }
 .similar-level { display: flex; gap: 6px; padding: 4px 10px 8px; border-bottom: 1px solid var(--border); align-items: center; flex: 0 0 auto; }
 .similar-level .muted { font-size: 11px; }
 .similar-level .chip { padding: 2px 9px; font-size: 11px; }
+.status-progress {
+  display: flex; align-items: center; gap: 8px; padding: 4px 10px 8px;
+  border-bottom: 1px solid var(--border); font-size: 11px; flex: 0 0 auto;
+}
+.status-progress-label { color: var(--text); white-space: nowrap; }
+.status-progress-bar {
+  display: flex; flex: 1 1 auto; height: 6px; min-width: 60px; border-radius: 999px;
+  overflow: hidden; background: #eef2f7;
+}
+.status-progress-bar .seg { display: block; height: 100%; }
+.status-progress-bar .seg-done { background: #10b981; }
+.status-progress-bar .seg-review { background: #ec4899; }
+.status-progress-bar .seg-pending { background: #f59e0b; }
+.status-progress-detail { white-space: nowrap; }
 #searchInput {
   flex: 1 1 110px; min-width: 80px; border: 1px solid var(--border); border-radius: 999px;
   padding: 5px 10px; font-size: 12px; font-family: inherit; outline: none;
@@ -249,6 +263,12 @@ button { font-family: inherit; cursor: pointer; }
 .badge.cat-修订-删除 { background: #fee4e2; border-color: #fecaca; color: #b42318; }
 .badge.badge-dup { background: #fff7ed; border-color: #fed7aa; color: #b45309; }
 .badge.badge-sim { background: #f5f3ff; border-color: #ddd6fe; color: #6d28d9; }
+.badge.badge-reply { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+.badge.badge-thread { background: #ecfeff; border-color: #a5f3fc; color: #0e7490; }
+.badge.badge-thread-done { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.record-card.rec-reply { border-left: 3px solid #6366f1; background: #fbfbff; }
+.record-card.rec-reply-2 { margin-left: 12px; }
+.record-card.rec-reply-3 { margin-left: 22px; }
 .badge.low-conf { border-style: dashed; border-color: #f59e0b; }
 .badge.low-conf::after { content: " ?"; color: #b45309; font-weight: 700; }
 .rec-id { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; }
