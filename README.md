@@ -14,9 +14,9 @@
 | Word 修订 | 修订模式（`w:ins`/`w:del`）抽取 + 标记/原稿/终稿三视图 |
 | 多人对比 | 多份 Word 段落对齐对比，快速找出「多人共同关注」段落 |
 | 导出 | Excel 汇总 / 离线单文件 HTML 工作台 / 审阅简报，均支持脱敏 |
-| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + 143 项 `unittest` 回归测试 |
+| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + 156 项 `unittest` 回归测试 |
 
-**当前状态**：功能已完整落地，143 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
+**当前状态**：功能已完整落地，156 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
 
 ## 功能
 
@@ -93,6 +93,20 @@ python scripts/sync_bundle.py --check   # 只检查工作区与离线包是否�
 python scripts/sync_bundle.py           # 同步 app.py / README.md / reviewhub/*.py / static/* 并重建 ZIP
 ```
 
+构建免 Python 绿色版 exe（给内网没装 Python 的电脑直接双击运行）：
+
+```bash
+python scripts/build_exe.py                # PyInstaller 打包 + 生成 ZIP
+python scripts/build_exe.py --no-zip       # 只构建 exe 目录，不压缩
+python scripts/build_exe.py --no-samples   # 不内置示例文件
+python scripts/build_exe.py --zip-only     # 跳过构建，仅重新压缩已有产物
+```
+
+- 产物：`output/exe_dist/USEforme审阅工作台/USEforme审阅工作台.exe`（onedir，约 75MB）与 `output/USEforme审阅工作台_免Python绿色版_win64.zip`（约 39MB）
+- 双击 exe 自动启动服务并打开默认浏览器（无参数运行时自动 `--open`）；关闭命令行窗口即停止服务；支持 `--port` / `--host` / `--open`
+- 冻结态路径：`static` / `samples` 打进 `_internal/`（`sys._MEIPASS`），`uploads` / `output` / `classifications.json` 写到 exe 同目录，升级替换 exe 不丢数据；`使用说明.txt` 随构建生成
+- 打包耗时约 1 分钟（PyInstaller 6 + Python 3.13，内置 `fitz`/`openpyxl`/`uvicorn` 等依赖）
+
 浏览器打开 http://127.0.0.1:8000 。
 
 - 把待处理的文件放进 `samples/real/`，或直接在页面右上角「上传文件」
@@ -120,6 +134,7 @@ python -m unittest discover -s tests -v
 - `tests/test_api.py`：FastAPI 路由回归（health / files / extract / preview / compare / export / export_html / brief / brief_html / upload / 脱敏 / 错误响应），用 `fastapi.testclient.TestClient` 与合成夹具，不依赖真实样本（需 `httpx`）
 - `tests/test_docx_merge.py`：合并批注与修订 docx（多审阅人合并、底稿无批注时补建 comments 部件/关系/内容类型、保留底稿批注与 commentsExtended、跨多 run 拆分锚定、模糊匹配与整段回退、跳过找不到段落的批注、修订插入内的批注、段内插入/删除、同段多处修订、纯插入新段落、整段删除含段落标记、修订 ID 去重、找不到段落的修订跳过、重叠删除/删除范围内插入/同位置插入冲突检测、独立修改不误报、dry-run 分析、页眉/脚注批注并入与缺部件跳过、接口摘要含冲突数与 400 校验）
 - `tests/test_sync_bundle.py`：离线包同步脚本（源文件筛选排除 `__pycache__`/`.pyc`、`--check` 只读检测、复制并保留离线包专有文件、ZIP 重建与校验、`--no-zip`、CLI 退出码）
+- `tests/test_build_exe.py`：exe 打包脚本与冻结态路径（PyInstaller 参数与 hidden imports、`--no-samples`、ZIP 顶层目录与排除 `__pycache__`/`.pyc`、`使用说明.txt`、`--zip-only` / `--no-zip` / 缺产物退出码、`app._resolve_dirs` 在源码运行与 frozen 下的资源目录/数据目录分流）
 - `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
 ## 目录结构
@@ -138,6 +153,7 @@ reviewhub/
   docx_merge.py             合并多份 docx 的批注与修订到同一份 docx（重锚定 + 部件写入 + 冲突分析）
 scripts/
   sync_bundle.py            同步工作区源码到离线包并重建/校验内网离线版 ZIP（支持 --check）
+  build_exe.py              PyInstaller 打包免 Python 绿色版 exe 并生成 ZIP（支持 --zip-only / --no-samples）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
 tests/
@@ -145,7 +161,7 @@ tests/
   test_*.py                 抽取器 / 批注重复与相似聚类 / Excel 导出 / 离线 HTML / 文档对比 / 审阅简报 / 真实样本回归
 samples/                   本地样本目录（已 gitignore）
 uploads/                   页面「上传文件」保存目录（已 gitignore）
-output/                    导出的 Excel（已 gitignore）
+output/                    导出的 Excel、离线包与 exe 构建产物（已 gitignore）
 ```
 
 ## 数据格式要点

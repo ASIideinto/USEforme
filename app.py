@@ -46,11 +46,29 @@ from reviewhub.extractors import (
 from reviewhub.html_export import save_static_workbench, summarize_result
 from reviewhub.response import build_response, render_response_html
 
-BASE_DIR = Path(__file__).resolve().parent
-SAMPLES_DIR = BASE_DIR / "samples" / "real"
-UPLOADS_DIR = BASE_DIR / "uploads"
-OUTPUT_DIR = BASE_DIR / "output"
-STATIC_DIR = BASE_DIR / "static"
+def _resolve_dirs() -> tuple[Path, Path]:
+    """Return ``(resource_dir, app_home)``.
+
+    * Normal source run: both are the project folder.
+    * PyInstaller frozen build: bundled resources (``static``, ``samples``) live
+      under ``sys._MEIPASS`` while writable user data (``uploads``, ``output``,
+      ``classifications.json``) lives next to the executable so it survives
+      upgrades and stays visible to the user.
+    """
+    if getattr(sys, "frozen", False):
+        home = Path(sys.executable).resolve().parent
+        resource = Path(getattr(sys, "_MEIPASS", None) or home)
+        return resource, home
+    here = Path(__file__).resolve().parent
+    return here, here
+
+
+RESOURCE_DIR, APP_HOME = _resolve_dirs()
+BASE_DIR = APP_HOME
+SAMPLES_DIR = RESOURCE_DIR / "samples" / "real"
+UPLOADS_DIR = APP_HOME / "uploads"
+OUTPUT_DIR = APP_HOME / "output"
+STATIC_DIR = RESOURCE_DIR / "static"
 # User overrides for shape categories: {filename: {shape_id: category}}.
 # Survives restarts; empty category removes the override. Not versioned.
 CLASSIFICATIONS_FILE = BASE_DIR / "classifications.json"
@@ -599,6 +617,9 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--open", action="store_true", help="启动后用默认浏览器打开工作台")
     args = parser.parse_args()
+    if getattr(sys, "frozen", False) and len(sys.argv) == 1:
+        # Double-clicked exe (no arguments): open the browser automatically.
+        args.open = True
 
     url = f"http://{args.host}:{args.port}"
     if _probe_running(args.host, args.port):
