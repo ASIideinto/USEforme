@@ -105,8 +105,16 @@ def check_package(folder: Path) -> dict:
     return {"readmeBytes": len(raw), "readmeLines": text.count("\n") + 1, "exeBytes": exe.stat().st_size}
 
 
-def _api(base: str, path: str, *, timeout: float = 120.0) -> tuple[int, bytes, dict]:
-    req = urllib.request.Request(base + path)
+def _api(
+    base: str,
+    path: str,
+    *,
+    data: bytes | None = None,
+    headers: dict | None = None,
+    method: str | None = None,
+    timeout: float = 120.0,
+) -> tuple[int, bytes, dict]:
+    req = urllib.request.Request(base + path, data=data, headers=headers or {}, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.read(), dict(r.headers)
 
@@ -270,6 +278,49 @@ def smoke(
             _, up_ext = _api_json(base, "/api/extract?files=smoke_upload.docx")
             _check(len(up_ext.get("records", [])) > 0, "上传文件抽取为 0 条")
             checks["uploadRecords"] = len(up_ext.get("records", []))
+
+            # 3b) add a comment and write back a copy (docx annotation channel)
+            target_block, target_plain = None, ""
+            for b in pv.get("blocks", []):
+                plain = "".join(
+                    r.get("text", "") for r in b.get("runs", [])
+                    if r.get("revType") != "delete"
+                )
+                if len(plain.strip()) >= 4:
+                    target_block, target_plain = b, plain
+                    break
+            _check(target_block is not None, "未找到可批注的示例段落")
+            lead = len(target_plain) - len(target_plain.lstrip())
+            payload = json.dumps({
+                "file": "smoke_upload.docx",
+                "paragraph": target_block["index"],
+                "start": lead,
+                "end": lead + 4,
+                "note": "冒烟批注",
+                "author": "冒烟测试",
+            }).encode("utf-8")
+            status, ann_raw, _ = _api(
+                base, "/api/docx/comment", data=payload,
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            ann = json.loads(ann_raw.decode("utf-8"))
+            _check(
+                status == 200 and ann.get("ok") and ann.get("saved") == "smoke_upload_批注.docx",
+                f"新增批注接口异常: {status} {ann_raw[:160]}",
+            )
+            _check(
+                (folder / "uploads" / "smoke_upload_批注.docx").is_file(),
+                "批注副本未写入 uploads/",
+            )
+            _, ann_ext = _api_json(
+                base, "/api/extract?files=" + urllib.parse.quote("smoke_upload_批注.docx")
+            )
+            added = [r for r in ann_ext.get("records", []) if r.get("author") == "冒烟测试"]
+            _check(
+                len(added) == 1 and added[0].get("note") == "冒烟批注",
+                "批注副本中未读出新增批注",
+            )
+            checks["commentSaved"] = ann["saved"]
 
             # 4) merge preview + merge docx on bundled samples
             _, mp = _api_json(base, "/api/merge_preview?" + q)

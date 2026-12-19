@@ -35,6 +35,7 @@ from reviewhub.audit import audit_comments
 from reviewhub.brief import build_brief, render_brief_html
 from reviewhub.compare import build_compare
 from reviewhub.diff import build_diff
+from reviewhub.docx_annotate import add_docx_comment
 from reviewhub.docx_merge import analyze_merge, merge_docx_comments, summarize_merge
 from reviewhub.excel_export import save_workbook
 from reviewhub.extractors import (
@@ -769,6 +770,78 @@ def api_merge_docx(
         filename=out_path.name,
         headers={"X-Merge-Summary": payload},
     )
+
+
+_COMMENT_COPY_SUFFIX_RE = re.compile(r"^(?P<base>.+?)_批注(?:_\d+)?$")
+
+
+def _next_comment_copy_name(stem: str) -> str:
+    """Pick a non-clashing ``{base}_批注.docx`` name for a new annotated copy.
+
+    Adding another comment on an already annotated copy (``合同_批注.docx``)
+    reuses the original base name so names stay ``合同_批注_2.docx`` instead of
+    piling up ``_批注_批注``.
+    """
+    m = _COMMENT_COPY_SUFFIX_RE.match(stem)
+    base = m.group("base") if m else stem
+    candidate = f"{base}_批注.docx"
+    n = 2
+    while (UPLOADS_DIR / candidate).exists():
+        candidate = f"{base}_批注_{n}.docx"
+        n += 1
+    return candidate
+
+
+@app.post("/api/docx/comment")
+async def api_docx_comment(request: Request):
+    """Add a Word comment anchored to a text range and save a copy.
+
+    Body (JSON): ``{file, paragraph, start, end, note, author?}`` where
+    ``paragraph`` is the preview block index and ``[start, end)`` a character
+    range in that paragraph's plain text. The annotated document is written to
+    ``uploads/{stem}_批注.docx`` (never overwriting the source) and returned in
+    the JSON response as ``saved``.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    name = str(body.get("file") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="缺少 file 参数")
+    path = _find_file(name)
+    if path is None or path.suffix.lower() != ".docx":
+        raise HTTPException(status_code=404, detail="Word 文件不存在")
+    note = body.get("note")
+    author = body.get("author")
+    if note is not None and not isinstance(note, str):
+        raise HTTPException(status_code=400, detail="批注内容格式无效")
+    if author is not None and not isinstance(author, str):
+        raise HTTPException(status_code=400, detail="批注人格式无效")
+    try:
+        paragraph = int(body.get("paragraph"))
+        start = int(body.get("start"))
+        end = int(body.get("end"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="段落序号或选区偏移无效")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    target = UPLOADS_DIR / _next_comment_copy_name(path.stem)
+    try:
+        stats = add_docx_comment(
+            path, target, paragraph, start, end, note or "", author=author or ""
+        )
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+        try:
+            if target.exists():
+                target.unlink()
+        except OSError:
+            pass
+        raise HTTPException(status_code=400, detail=f"新增批注失败: {exc}")
+    for k in [k for k in _cache if k[0] == str(target)]:
+        _cache.pop(k, None)
+    return {"ok": True, "saved": target.name, **stats}
 
 
 @app.get("/api/compare")

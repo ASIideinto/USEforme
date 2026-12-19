@@ -34,7 +34,7 @@
     <aside class="panel files-panel">
       <div class="panel-head"><span>文件</span><span id="fileCount" class="muted"></span></div>
       <div id="fileList" class="file-list"></div>
-      <div class="hint">支持 eddx / docx / pdf。eddx 按图例分类并抽取标红；docx 抽取批注、修订（插入/删除）与标红文本；pdf 抽取批注（高亮/文本等）与红色文字。</div>
+      <div class="hint">支持 eddx / docx / pdf。eddx 按图例分类并抽取标红；docx 抽取批注、修订（插入/删除）与标红文本，预览中选中文字可新增批注并写回 docx；pdf 抽取批注（高亮/文本等）与红色文字。</div>
     </aside>
 
     <section class="panel preview-panel">
@@ -155,6 +155,32 @@
       <div id="tplBody" class="merge-body"></div>
     </div>
   </div>
+
+  <div id="commentModal" class="modal-mask" hidden>
+    <div class="modal note-modal" role="dialog" aria-modal="true" aria-label="新增批注">
+      <div class="compare-head">
+        <div class="compare-heading">
+          <div class="compare-title">新增批注并写回 docx <span id="commentSubtitle" class="muted"></span></div>
+          <div id="commentAnchor" class="comment-anchor-preview"></div>
+        </div>
+        <div class="compare-actions">
+          <button id="btnCommentSave" class="btn primary">保存并写回 docx</button>
+          <button id="btnCommentCancel" class="mini-btn">取消</button>
+        </div>
+      </div>
+      <div class="comment-form">
+        <label class="comment-field"><span>批注人</span>
+          <input id="commentAuthor" type="text" maxlength="80" placeholder="审阅人">
+        </label>
+        <label class="comment-field"><span>批注内容</span>
+          <textarea id="commentNote" rows="4" maxlength="2000" placeholder="输入批注意见（最多 2000 字，Ctrl+Enter 保存）…"></textarea>
+        </label>
+        <div id="commentHint" class="meta"></div>
+      </div>
+    </div>
+  </div>
+
+  <button id="btnAddComment" class="floating-add" type="button" hidden title="为选中的文字新增批注并写回 docx">＋ 新增批注</button>
 
   <div id="toast" class="toast"></div>
 

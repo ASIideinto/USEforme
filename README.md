@@ -13,12 +13,13 @@
 | 定位跳转 | 明细 ↔ 预览双向高亮定位；Excel 跳转链接一键打开并定位原文 |
 | Word 修订 | 修订模式（`w:ins`/`w:del`）抽取 + 标记/原稿/终稿三视图 |
 | 批注线程 | 解析 `commentsExtended.xml` 的批注回复关系，明细按「主批注 + 回复」展示，合并 docx 时保留线程层级 |
+| 新增批注 | Word 预览中选中文字 → 填写批注人/内容 → 写回为规范 Word 批注并另存副本（原文件不变） |
 | 审阅流转 | 批注处理状态（待处理 / 已处理 / 需复核）可按状态筛选、本地持久化，并显示处理进度条 |
 | 多人对比 | 多份 Word 段落对齐对比，快速找出「多人共同关注」段落 |
 | 导出 | Excel 汇总 / 离线单文件 HTML 工作台 / 审阅简报，均支持脱敏 |
-| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + `scripts/smoke_exe.py` 干净环境冒烟 + 206 项 `unittest` 回归测试 |
+| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + `scripts/smoke_exe.py` 干净环境冒烟 + 223 项 `unittest` 回归测试 |
 
-**当前状态**：功能已完整落地，206 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
+**当前状态**：功能已完整落地，223 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
 
 ## 功能
 
@@ -38,6 +39,10 @@
 - `.docx`：解析 `word/document.xml` 与 `word/comments.xml`
   - **批注**：批注内容、批注人、批注时间、锚定原文（commentRangeStart/End 范围内的文字）及所在段落
   - **批注线程（回复）**：解析 `word/commentsExtended.xml` 的 `w15:commentEx`（`w14:paraId` / `w15:paraIdParent` / `w15:done`），把回复与主批注关联起来；记录新增 `threadRoot` / `threadParent` / `threadDepth` / `threadReplies` / `threadDone`，明细中回复卡片缩进并显示「↳ 回复」「批注线程×N」「线程已解决」徽章，预览中主批注悬停提示会注明回复条数
+  - **新增批注并写回 docx**（`POST /api/docx/comment`）：在预览（「修订标记」视图）中用鼠标选中一段文字，浮出「＋ 新增批注（N 字）」按钮 → 弹窗填写批注人（自动记住上次输入）与批注内容（Ctrl+Enter 保存）→ 在 `uploads/` 另存为 `{名称}_批注.docx`（重名自动追加 `_2`、`_3`；在批注副本上继续加批注仍沿用原名称，不会叠成 `_批注_批注`），原文件保持不变，保存后自动切换到新文件并高亮新批注
+    - 写入规范 `w:commentRangeStart` / `w:commentRangeEnd` / `w:commentReference` 与 `word/comments.xml`；底稿原本没有批注时自动创建 `comments` 部件、关系条目与 `[Content_Types].xml` 声明；已有 `commentsExtended.xml` 时同步追加 `w15:commentEx`（新 `w14:paraId`），新批注与原有批注、回复线程并存
+    - 选区以段落纯文本字符偏移定位（与预览块一致）：自动跳过修订删除的文字（`w:del` 不计入偏移）、裁掉首尾空白，跨多个 run 的选区自动拆分锚定且保留原 run 格式
+    - 批注时间写入本地时间并带时区偏移（如 `2026-12-19T19:22:50+08:00`），工作台显示与当前时钟一致，Word/WPS 读取同一时刻；纯空白选区、超长内容（>2000 字）、越界偏移与损坏的批注部件会在接口返回 400 并说明原因，失败时不会留下半成品副本
   - **修订模式**（tracked changes）：抽取 `w:ins` / `w:moveTo`（修订-插入）与 `w:del` / `w:moveFrom`（修订-删除），记录修订人、时间、修订内容及修订后段落全文；被删除的文字不计入正文、标红和批注锚点
   - **标红文字**：红色系字体颜色（如 `#ff0000`），同一段落内相邻红字合并为一条
   - **批注重复文案汇总**：跨文件/同文件内相同批注文案（忽略空白）归为同一重复组；图形/文档正文/修订不做重复筛查
@@ -130,7 +135,7 @@ python scripts/smoke_exe.py --port 8021 --keep   # 保留临时目录与日志�
 ```
 
 - 校验 ZIP 结构（顶层目录、主程序、`_internal/static`、使用说明编码与章节、无 `__pycache__`/`.pyc`）
-- 启动 exe 后用内置真实示例走通：文件列表 / 抽取（docx 批注与修订、eddx）/ 预览 / Excel 导出 / 离线 HTML 导出 / 简报导出 / 分类模板列表 / 上传（写入 exe 同目录 `uploads/` 并抽取）/ 合并预览与合并 docx（`X-Merge-Summary`）
+- 启动 exe 后用内置真实示例走通：文件列表 / 抽取（docx 批注与修订、eddx）/ 预览 / Excel 导出 / 离线 HTML 导出 / 简报导出 / 分类模板列表 / 上传（写入 exe 同目录 `uploads/` 并抽取）/ 新增批注并写回 docx 副本（`/api/docx/comment`，副本写入 `uploads/` 且能读出新批注）/ 合并预览与合并 docx（`X-Merge-Summary`）
 - 同端口再次启动应提示「已在运行」并以 0 退出（不重复起服务、不弹浏览器），且输出字节为 UTF-8（无 GBK 乱码）；结束时确认端口已释放、临时目录已清理
 
 生成真实文档端到端联审演示（基于真实样本 `专业综合创新实验指导书.docx` 的底稿 + WPS 真实批注副本 + 两位审阅人的修订/线程副本，覆盖批注线程、合并与三类修订冲突）：
@@ -145,6 +150,7 @@ python scripts/demo_real_merge.py --verify   # 生成 uploads/联审0*.docx 并�
 - 勾选多个文件 → 右侧汇总明细 → 「导出 Excel」/「导出离线 HTML」/「导出简报」；需要对外分发时勾选右上角「导出脱敏」
 - 勾选至少两份 Word 文档 → 右上角「对比审阅」（或 URL 加 `?compare=1` 自动打开对比）
 - 勾选同一文档的多份带批注/修订 Word 版本 → 右上角「合并批注·修订」→ 下载合并后的 `.docx`（底稿 = 列表第一份勾选的 docx）；有修订冲突/近似定位/跳过项时会先弹出确认框展示明细，确认后合并
+- 在 Word 预览中选中想批注的文字 → 点击浮出的「＋ 新增批注」→ 填写批注人与内容 → 「保存并写回 docx」；新副本 `{名称}_批注.docx` 会出现在左侧文件列表并自动打开（原文件不变）；仅「修订标记」视图下可用（原稿/终稿视图会隐藏部分修订 run，偏移不可靠），离线 HTML 快照只读不提供该按钮
 - 导出由前端 `fetch` 拉取完整文件后再以 blob 下载（空响应或网络中断自动重试一次）；服务端每次导出生成唯一文件名（同一秒内重复导出追加 `_2`、`_3`… 后缀），并发导出不会互相覆盖
 - Excel 里的跳转链接需要工作台处于运行状态；离线 HTML 快照内的定位不依赖服务
 
@@ -166,6 +172,7 @@ python -m unittest discover -s tests -v
 - `tests/test_api.py`：FastAPI 路由回归（health / files / extract / preview / compare / export / export_html / brief / brief_html / upload / 脱敏 / 错误响应），用 `fastapi.testclient.TestClient` 与合成夹具，不依赖真实样本（需 `httpx`）
 - `tests/test_docx_merge.py`：合并批注与修订 docx（多审阅人合并、底稿无批注时补建 comments 部件/关系/内容类型、保留底稿批注与 commentsExtended、跨多 run 拆分锚定、模糊匹配与整段回退、跳过找不到段落的批注、修订插入内的批注、段内插入/删除、同段多处修订、纯插入新段落、整段删除含段落标记、修订 ID 去重、找不到段落的修订跳过、重叠删除/删除范围内插入/同位置插入冲突检测、独立修改不误报、dry-run 分析、页眉/脚注批注并入与缺部件跳过、接口摘要含冲突数与 400 校验）
 - `tests/test_comment_threads.py`：批注线程（`commentsExtended.xml` 回复关系抽取、线程字段与预览元数据、无线程部件时的默认值、`done` 从主批注传播到回复、合并时保留线程层级并新建 `commentsExtended.xml` 部件/关系/内容类型、底稿已有线程条目保留、主批注被跳过时回复降级为独立批注、答复表 JSON/HTML 带线程信息）
+- `tests/test_docx_annotate.py`：工作台新增批注并写回 docx（无批注文档补建 comments 部件/关系/内容类型并校验 XML、跨 run 选区与首尾空白裁剪、多行批注与默认批注人、批注人截断、同一副本连续追加批注 ID 递增、修订删除文字不计入偏移、表格单元格内段落、已有 `commentsExtended.xml` 保留并追加 `w14:paraId`/`w15:commentEx`、幂等关系与内容类型、仅正文标记占用的 ID 去重、空批注/超长/越界/空白选区/非整数/损坏包等错误与不留半成品、副本命名去重 `_批注_2` 规则、接口 JSON 校验与样本副本写入 uploads）
 - `tests/test_sync_bundle.py`：离线包同步脚本（源文件筛选排除 `__pycache__`/`.pyc`、`--check` 只读检测、复制并保留离线包专有文件、ZIP 重建与校验、`--no-zip`、CLI 退出码）
 - `tests/test_eddx_classify.py`：EDDX 分类增强（图例/近似色/内置回退的置信度来源、共用图例对形状与记录的更新、自有图例不被覆盖、兄弟图例冲突时禁用共享、模板保存/覆盖/校验/删除、按颜色与形状 ID 套用模板、已有手动分类优先、低置信度图形被模板升级、上传时自动套用与非自动模板不生效、复制分类到所选/全部/同 ID 文件、接口校验）
 - `tests/test_build_exe.py`：exe 打包脚本与冻结态路径（PyInstaller 参数与 hidden imports、`--no-samples`、ZIP 顶层目录与排除 `__pycache__`/`.pyc`、`使用说明.txt` 完整九节与无占位/无反斜杠转义、`--zip-only` / `--no-zip` / 缺产物退出码、`app._resolve_dirs` 在源码运行与 frozen 下的资源目录/数据目录分流、`app._configure_stdio` 重定向输出强制 UTF-8 / 真实控制台保持不动 / reconfigure 缺失或异常时静默处理）
@@ -186,6 +193,7 @@ reviewhub/
   compare.py                多人审阅对比（docx 段落对齐 + 逐段标注挂载）
   brief.py                  审阅简报（结构化汇总 + 单页 HTML 渲染）
   docx_merge.py             合并多份 docx 的批注与修订到同一份 docx（重锚定 + 部件写入 + 冲突分析）
+  docx_annotate.py          新增批注并写回 docx（按段落/字符偏移插入锚点与 comments 部件，另存副本）
 scripts/
   sync_bundle.py            同步工作区源码到离线包并重建/校验内网离线版 ZIP（支持 --check）
   build_exe.py              PyInstaller 打包免 Python 绿色版 exe 并生成 ZIP（支持 --zip-only / --no-samples），同时生成完整版 使用说明.txt

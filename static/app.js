@@ -23,6 +23,9 @@ const state = {
   editingShape: null,    // {page, shapeId, category, x, y} while the category popover is open
   pendingMerge: null,    // docx names awaiting confirmation in the merge preview modal
   templates: [],         // saved eddx category templates
+  currentPv: null,       // preview payload currently rendered (docx comment authoring)
+  pendingCommentSelection: null, // {file, paragraph, start, end, text} from a docx selection
+  pendingComment: null,  // selection awaiting the new-comment modal
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -331,6 +334,8 @@ async function getPreview(name) {
 }
 
 function renderPreview(name) {
+  state.currentPv = null;
+  hideSelBtn();
   return getPreview(name).then((pv) => {
     const wrap = $('#previewWrap');
     wrap.innerHTML = '';
@@ -551,10 +556,14 @@ function renderDocxPreview(pv, wrap, title) {
   page.className = 'doc-page';
   page.style.zoom = state.zoom;
   const commentMap = pv.comments || {};
+  state.currentPv = pv;
 
-  for (const b of pv.blocks || []) {
+  for (let blockNo = 0; blockNo < (pv.blocks || []).length; blockNo++) {
+    const b = pv.blocks[blockNo];
     const p = document.createElement('div');
     p.className = 'doc-para' + (b.style ? ' doc-' + b.style : '') + (b.list ? ' doc-list' : '');
+    p.dataset.blockIdx = String(blockNo);
+    p.dataset.paraIndex = String(b.index);
     if (b.align) p.style.textAlign = b.align === 'both' ? 'justify' : b.align;
     if (!b.runs || !b.runs.length) {
       p.classList.add('doc-empty');
@@ -567,7 +576,8 @@ function renderDocxPreview(pv, wrap, title) {
       mk.textContent = '• ';
       p.appendChild(mk);
     }
-    for (const run of b.runs) {
+    for (let runIdx = 0; runIdx < b.runs.length; runIdx++) {
+      const run = b.runs[runIdx];
       if (!run.text) continue;
       const isIns = run.revType === 'insert';
       const isDel = run.revType === 'delete';
@@ -575,6 +585,7 @@ function renderDocxPreview(pv, wrap, title) {
       if (revMode === 'original' && isIns) continue;
       if (revMode === 'final' && isDel) continue;
       const el = document.createElement('span');
+      el.dataset.runIdx = String(runIdx);
       el.textContent = run.text;
       const red = isRed(run.color);
       if (run.color) {
@@ -1930,6 +1941,156 @@ async function runMergeDocx(names) {
   }
 }
 
+/* ---------- inline comment authoring (write back docx) ---------- */
+function hideSelBtn() {
+  const btn = $('#btnAddComment');
+  if (btn) btn.hidden = true;
+  state.pendingCommentSelection = null;
+}
+
+// Character offset of a DOM boundary inside the paragraph's plain text.
+// Tracked deletions are skipped (matching the docx plain text used server-side)
+// and rendered spans are matched to block.runs through data-run-idx.
+function boundaryPlainOffset(pEl, block, node, offset) {
+  const runs = block.runs || [];
+  let cum = 0;
+  for (const span of pEl.querySelectorAll('[data-run-idx]')) {
+    const run = runs[Number(span.dataset.runIdx)] || { text: '' };
+    const deleted = run.revType === 'delete';
+    const len = deleted ? 0 : (run.text || '').length;
+    const r = document.createRange();
+    r.selectNodeContents(span);
+    let cmp = 1;
+    try { cmp = r.comparePoint(node, offset); } catch (_) { cmp = 1; }
+    if (cmp <= 0) {
+      if (cmp === 0) {
+        const pre = document.createRange();
+        pre.selectNodeContents(span);
+        try { pre.setEnd(node, offset); } catch (_) { return cum; }
+        return cum + (deleted ? 0 : Math.min(pre.toString().length, len));
+      }
+      return cum;
+    }
+    cum += len;
+  }
+  return cum;
+}
+
+function captureDocxSelection() {
+  const btn = $('#btnAddComment');
+  if (!btn) return;
+  const cmodal = $('#commentModal');
+  if (cmodal && !cmodal.hidden) { hideSelBtn(); return; }
+  if (window.__INLINE__ || !state.currentPv || !state.currentPv.blocks) { hideSelBtn(); return; }
+  // Only the "markup" view renders every run (inserted + deleted), so plain
+  // text offsets can be mapped reliably; original/final hide runs.
+  if (state.revMode !== 'markup') { hideSelBtn(); return; }
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) { hideSelBtn(); return; }
+  const range = sel.getRangeAt(0);
+  const wrap = $('#previewWrap');
+  if (!wrap.contains(range.commonAncestorContainer)) { hideSelBtn(); return; }
+  const asEl = (n) => (n && n.nodeType === 1 ? n : (n && n.parentElement) || null);
+  const pEl = asEl(range.commonAncestorContainer) && asEl(range.commonAncestorContainer).closest('.doc-para');
+  const aEl = asEl(sel.anchorNode) && asEl(sel.anchorNode).closest('.doc-para');
+  const fEl = asEl(sel.focusNode) && asEl(sel.focusNode).closest('.doc-para');
+  if (!pEl || !aEl || !fEl || aEl !== fEl || !wrap.contains(pEl)) { hideSelBtn(); return; }
+  const block = state.currentPv.blocks[Number(pEl.dataset.blockIdx)];
+  if (!block || !(block.runs || []).length) { hideSelBtn(); return; }
+  const o1 = boundaryPlainOffset(pEl, block, sel.anchorNode, sel.anchorOffset);
+  const o2 = boundaryPlainOffset(pEl, block, sel.focusNode, sel.focusOffset);
+  let start = Math.min(o1, o2);
+  let end = Math.max(o1, o2);
+  const plain = (block.runs || [])
+    .filter(r => r.revType !== 'delete')
+    .map(r => r.text || '')
+    .join('');
+  while (start < end && /\s/.test(plain[start])) start++;
+  while (end > start && /\s/.test(plain[end - 1])) end--;
+  if (end <= start) { hideSelBtn(); return; }
+  state.pendingCommentSelection = {
+    file: state.currentPv.name,
+    paragraph: block.index,
+    start,
+    end,
+    text: plain.slice(start, end),
+  };
+  let rect = range.getBoundingClientRect();
+  if (!rect || (!rect.width && !rect.height)) rect = pEl.getBoundingClientRect();
+  btn.textContent = `＋ 新增批注（${end - start} 字）`;
+  btn.hidden = false;
+  const bw = btn.offsetWidth || 132;
+  const left = Math.min(window.innerWidth - bw - 8, Math.max(8, rect.left + rect.width / 2 - bw / 2));
+  const top = Math.min(window.innerHeight - 42, Math.max(8, rect.bottom + 6));
+  btn.style.left = Math.round(left) + 'px';
+  btn.style.top = Math.round(top) + 'px';
+}
+
+function openCommentModal(info) {
+  state.pendingComment = info;
+  const modal = $('#commentModal');
+  if (!modal) return;
+  const paraLabel = Number.isFinite(info.paragraph) ? `第 ${info.paragraph + 1} 段` : '';
+  $('#commentSubtitle').textContent = `${info.file} · ${paraLabel} · ${info.end - info.start} 字`;
+  $('#commentAnchor').textContent = `「${info.text}」`;
+  let saved = '';
+  try { saved = localStorage.getItem('reviewhub.commentAuthor.v1') || ''; } catch (_) {}
+  $('#commentAuthor').value = saved || '审阅人';
+  $('#commentNote').value = '';
+  const base = info.file.replace(/\.docx$/i, '').replace(/_批注(?:_\d+)?$/, '');
+  $('#commentHint').textContent = `写回方式：在 uploads 中另存为「${base}_批注.docx」（重名自动追加 _2、_3…），原文件保持不变；保存后新文件会出现在左侧列表。`;
+  hideSelBtn();
+  modal.hidden = false;
+  setTimeout(() => { const n = $('#commentNote'); if (n) n.focus(); }, 30);
+}
+
+function closeCommentModal() {
+  const modal = $('#commentModal');
+  if (modal) modal.hidden = true;
+  state.pendingComment = null;
+  const btn = $('#btnCommentSave');
+  if (btn) btn.disabled = false;
+}
+
+async function submitComment() {
+  const info = state.pendingComment;
+  if (!info) return;
+  const noteEl = $('#commentNote');
+  const note = (noteEl.value || '').trim();
+  if (!note) { toast('请填写批注内容'); noteEl.focus(); return; }
+  const author = ($('#commentAuthor').value || '').trim() || '审阅人';
+  const btn = $('#btnCommentSave');
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/docx/comment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        file: info.file,
+        paragraph: info.paragraph,
+        start: info.start,
+        end: info.end,
+        note,
+        author,
+      }),
+    });
+    try { localStorage.setItem('reviewhub.commentAuthor.v1', author); } catch (_) {}
+    closeCommentModal();
+    await loadFiles();
+    state.selected.add(res.saved);
+    state.previews.delete(res.saved);
+    state.active = res.saved;
+    await refreshAll();
+    const anchor = res.anchorText || info.text;
+    toast(`已新增批注并写回：${res.saved}（「${anchor.slice(0, 16)}${anchor.length > 16 ? '…' : ''}」）`);
+  } catch (e) {
+    toast('新增批注失败：' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* ---------- events ---------- */
 function bindEvents() {
   $('#btnUpload').addEventListener('click', () => $('#fileInput').click());
@@ -2224,6 +2385,40 @@ function bindEvents() {
       if (ev.key === 'Escape' && cpop && !cpop.hidden) closeClassifyPop();
     });
   }
+
+  // --- inline comment authoring (docx selection -> new comment modal) ---
+  const addCommentBtn = $('#btnAddComment');
+  if (addCommentBtn) {
+    // keep the text selection alive while pressing the floating button
+    addCommentBtn.addEventListener('mousedown', (ev) => ev.preventDefault());
+    addCommentBtn.addEventListener('click', () => {
+      if (state.pendingCommentSelection) openCommentModal(state.pendingCommentSelection);
+      else hideSelBtn();
+    });
+  }
+  document.addEventListener('mouseup', () => setTimeout(captureDocxSelection, 0));
+  document.addEventListener('keyup', (ev) => {
+    if (ev.shiftKey && state.currentPv) setTimeout(captureDocxSelection, 0);
+  });
+  document.addEventListener('mousedown', (ev) => {
+    if (ev.target !== $('#btnAddComment')) hideSelBtn();
+  });
+  const commentModal = $('#commentModal');
+  if (commentModal) commentModal.addEventListener('click', (ev) => {
+    if (ev.target === commentModal) closeCommentModal();
+  });
+  const btnCommentSave = $('#btnCommentSave');
+  if (btnCommentSave) btnCommentSave.addEventListener('click', submitComment);
+  const btnCommentCancel = $('#btnCommentCancel');
+  if (btnCommentCancel) btnCommentCancel.addEventListener('click', closeCommentModal);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { closeCommentModal(); hideSelBtn(); }
+    const cm = $('#commentModal');
+    if (cm && !cm.hidden && ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      submitComment();
+    }
+  });
 }
 
 /* ---------- boot ---------- */
