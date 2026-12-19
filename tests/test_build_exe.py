@@ -85,10 +85,39 @@ class ZipDistCase(TempDirCase):
 
     def test_write_readme(self):
         out = self.mod.write_readme(self.folder)
+        self.assertEqual(out.name, "使用说明.txt")
         text = out.read_text(encoding="utf-8-sig")
         self.assertIn("双击", text)
         self.assertIn("uploads", text)
         self.assertIn("--port", text)
+
+    def test_readme_covers_full_usage_sections(self):
+        text = self.mod.README_TEXT
+        for heading in (
+            "一、启动与退出",
+            "二、命令行参数",
+            "三、目录说明",
+            "四、升级 · 备份 · 迁移 · 卸载",
+            "五、支持的格式",
+            "六、快速上手",
+            "七、导出与协作",
+            "八、常见问题",
+            "九、隐私说明",
+        ):
+            self.assertIn(heading, text)
+        for keyword in (
+            "--host", "--open", "_internal", "output", "classifications.json",
+            "category_templates.json", ".eddx", ".docx", ".pdf",
+            "合并批注·修订", "导出脱敏", "对比审阅", "离线 HTML",
+        ):
+            self.assertIn(keyword, text)
+
+    def test_readme_has_no_unresolved_placeholders(self):
+        text = self.mod.README_TEXT
+        self.assertNotIn("TODO", text)
+        self.assertNotIn("待补充", text)
+        # backslashes in the usage note must not be doubled in rendered text
+        self.assertNotIn("\\\\", text)
 
 
 class CliCase(TempDirCase):
