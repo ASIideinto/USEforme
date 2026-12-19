@@ -286,7 +286,11 @@ async function refreshAll() {
     state.summaries = {};
     for (const s of data.files || []) state.summaries[s.name] = s;
   }
-  if (!state.active || !state.files.some(f => f.name === state.active)) {
+  // Keep the current file only while it is still selected: unchecking the
+  // active file should fall back to the first selected one, otherwise the
+  // record list filters everything out (0 / 0 条).
+  const activeStillSelected = !names.length || names.includes(state.active);
+  if (!state.active || !state.files.some(f => f.name === state.active) || !activeStillSelected) {
     state.active = names[0] || (state.files[0] && state.files[0].name) || null;
   }
   if (state.active && !window.__INLINE__) await loadClassifications();

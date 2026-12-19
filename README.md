@@ -16,7 +16,7 @@
 | 审阅流转 | 批注处理状态（待处理 / 已处理 / 需复核）可按状态筛选、本地持久化，并显示处理进度条 |
 | 多人对比 | 多份 Word 段落对齐对比，快速找出「多人共同关注」段落 |
 | 导出 | Excel 汇总 / 离线单文件 HTML 工作台 / 审阅简报，均支持脱敏 |
-| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + 188 项 `unittest` 回归测试 |
+| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + 189 项 `unittest` 回归测试 |
 
 **当前状态**：功能已完整落地，188 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
 
@@ -120,6 +120,12 @@ python scripts/build_exe.py --zip-only     # 跳过构建，仅重新压缩已�
 - 冻结态路径：`static` / `samples` 打进 `_internal/`（`sys._MEIPASS`），`uploads` / `output` / `classifications.json` 写到 exe 同目录，升级替换 exe 不丢数据；`使用说明.txt` 随构建生成
 - 打包耗时约 1 分钟（PyInstaller 6 + Python 3.13，内置 `fitz`/`openpyxl`/`uvicorn` 等依赖）
 
+生成真实文档端到端联审演示（基于真实样本 `专业综合创新实验指导书.docx` 的底稿 + WPS 真实批注副本 + 两位审阅人的修订/线程副本，覆盖批注线程、合并与三类修订冲突）：
+
+```bash
+python scripts/demo_real_merge.py --verify   # 生成 uploads/联审0*.docx 并打印预检统计与冲突
+```
+
 浏览器打开 http://127.0.0.1:8000 。
 
 - 把待处理的文件放进 `samples/real/`，或直接在页面右上角「上传文件」
@@ -169,6 +175,7 @@ reviewhub/
 scripts/
   sync_bundle.py            同步工作区源码到离线包并重建/校验内网离线版 ZIP（支持 --check）
   build_exe.py              PyInstaller 打包免 Python 绿色版 exe 并生成 ZIP（支持 --zip-only / --no-samples）
+  demo_real_merge.py        用真实 Word 样本（专业综合创新实验指导书）生成四份联审演示文件并可选做合并预检（--verify）
 static/
   index.html, style.css, app.js   工作台前端（原生 JS）
 tests/
