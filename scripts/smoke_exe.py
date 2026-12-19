@@ -289,10 +289,18 @@ def smoke(
                 capture_output=True,
                 timeout=30,
             )
-            second_text = _decode_output(second.stdout + second.stderr)
+            second_out = second.stdout + second.stderr
+            second_text = _decode_output(second_out)
             _check(second.returncode == 0, f"重复启动退出码异常: {second.returncode} {second_text[:200]}")
             _check("已在运行" in second_text, f"重复启动未提示已在运行: {second_text[:200]}")
+            try:
+                second_out.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise SmokeError(
+                    "控制台输出不是 UTF-8（在 UTF-8 终端会显示乱码）: " + repr(second_out[:60])
+                ) from exc
             checks["secondInstance"] = "already-running"
+            checks["consoleUtf8"] = True
 
             # 6) bundled usage note still readable after runtime use
             result["checks"] = checks

@@ -16,9 +16,9 @@
 | 审阅流转 | 批注处理状态（待处理 / 已处理 / 需复核）可按状态筛选、本地持久化，并显示处理进度条 |
 | 多人对比 | 多份 Word 段落对齐对比，快速找出「多人共同关注」段落 |
 | 导出 | Excel 汇总 / 离线单文件 HTML 工作台 / 审阅简报，均支持脱敏 |
-| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + `scripts/smoke_exe.py` 干净环境冒烟 + 201 项 `unittest` 回归测试 |
+| 工程化 | `start.bat` 一键启动 + `scripts/sync_bundle.py` 离线包同步 + `scripts/build_exe.py` 免 Python 绿色版 exe 打包 + `scripts/smoke_exe.py` 干净环境冒烟 + 206 项 `unittest` 回归测试 |
 
-**当前状态**：功能已完整落地，201 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
+**当前状态**：功能已完整落地，206 项回归测试全绿，代码托管于 GitHub（`ASIideinto/USEforme`）。详见下文各小节。
 
 ## 功能
 
@@ -119,6 +119,7 @@ python scripts/build_exe.py --zip-only     # 跳过构建，仅重新压缩已�
 - 双击 exe 自动启动服务并打开默认浏览器（无参数运行时自动 `--open`）；关闭命令行窗口即停止服务；支持 `--port` / `--host` / `--open`
 - 冻结态路径：`static` / `samples` 打进 `_internal/`（`sys._MEIPASS`），`uploads` / `output` / `classifications.json` / `category_templates.json` 写到 exe 同目录，升级替换 exe 不丢数据
 - `使用说明.txt` 随构建生成（UTF-8 BOM，记事本直接可读），共九节：启动与退出、命令行参数、目录说明、升级·备份·迁移·卸载、支持的格式、快速上手、导出与协作、常见问题、隐私说明
+- 控制台中文编码：真实 Windows 控制台走 Unicode API（`_WindowsConsoleIO`）；重定向 / 管道输出（`exe > log.txt`、Git Bash、VS Code 终端）由 `app._configure_stdio()` 强制 UTF-8（`errors="replace"`），避免 GBK 在 UTF-8 终端显示乱码，也避免非中文系统 locale 打印中文时 `UnicodeEncodeError`；启动提示 `flush=True` 即时落盘
 - 打包耗时约 1 分钟（PyInstaller 6 + Python 3.13，内置 `fitz`/`openpyxl`/`uvicorn` 等依赖）
 
 干净环境冒烟测试（解压 ZIP 到含空格与中文的全新临时目录、剥离开发环境变量、启动 exe 后走真实 HTTP 接口）：
@@ -130,7 +131,7 @@ python scripts/smoke_exe.py --port 8021 --keep   # 保留临时目录与日志�
 
 - 校验 ZIP 结构（顶层目录、主程序、`_internal/static`、使用说明编码与章节、无 `__pycache__`/`.pyc`）
 - 启动 exe 后用内置真实示例走通：文件列表 / 抽取（docx 批注与修订、eddx）/ 预览 / Excel 导出 / 离线 HTML 导出 / 简报导出 / 分类模板列表 / 上传（写入 exe 同目录 `uploads/` 并抽取）/ 合并预览与合并 docx（`X-Merge-Summary`）
-- 同端口再次启动应提示「已在运行」并以 0 退出（不重复起服务、不弹浏览器）；结束时确认端口已释放、临时目录已清理
+- 同端口再次启动应提示「已在运行」并以 0 退出（不重复起服务、不弹浏览器），且输出字节为 UTF-8（无 GBK 乱码）；结束时确认端口已释放、临时目录已清理
 
 生成真实文档端到端联审演示（基于真实样本 `专业综合创新实验指导书.docx` 的底稿 + WPS 真实批注副本 + 两位审阅人的修订/线程副本，覆盖批注线程、合并与三类修订冲突）：
 
@@ -167,8 +168,8 @@ python -m unittest discover -s tests -v
 - `tests/test_comment_threads.py`：批注线程（`commentsExtended.xml` 回复关系抽取、线程字段与预览元数据、无线程部件时的默认值、`done` 从主批注传播到回复、合并时保留线程层级并新建 `commentsExtended.xml` 部件/关系/内容类型、底稿已有线程条目保留、主批注被跳过时回复降级为独立批注、答复表 JSON/HTML 带线程信息）
 - `tests/test_sync_bundle.py`：离线包同步脚本（源文件筛选排除 `__pycache__`/`.pyc`、`--check` 只读检测、复制并保留离线包专有文件、ZIP 重建与校验、`--no-zip`、CLI 退出码）
 - `tests/test_eddx_classify.py`：EDDX 分类增强（图例/近似色/内置回退的置信度来源、共用图例对形状与记录的更新、自有图例不被覆盖、兄弟图例冲突时禁用共享、模板保存/覆盖/校验/删除、按颜色与形状 ID 套用模板、已有手动分类优先、低置信度图形被模板升级、上传时自动套用与非自动模板不生效、复制分类到所选/全部/同 ID 文件、接口校验）
-- `tests/test_build_exe.py`：exe 打包脚本与冻结态路径（PyInstaller 参数与 hidden imports、`--no-samples`、ZIP 顶层目录与排除 `__pycache__`/`.pyc`、`使用说明.txt` 完整九节与无占位/无反斜杠转义、`--zip-only` / `--no-zip` / 缺产物退出码、`app._resolve_dirs` 在源码运行与 frozen 下的资源目录/数据目录分流）
-- `tests/test_smoke_exe.py`：干净环境冒烟脚本（ZIP 结构校验通过/缺 exe 或缺使用说明/含缓存文件拒绝、解压目录校验通过/缺静态资源/说明缺 BOM/缺章节拒绝、环境变量剥离、输出编码回退）
+- `tests/test_build_exe.py`：exe 打包脚本与冻结态路径（PyInstaller 参数与 hidden imports、`--no-samples`、ZIP 顶层目录与排除 `__pycache__`/`.pyc`、`使用说明.txt` 完整九节与无占位/无反斜杠转义、`--zip-only` / `--no-zip` / 缺产物退出码、`app._resolve_dirs` 在源码运行与 frozen 下的资源目录/数据目录分流、`app._configure_stdio` 重定向输出强制 UTF-8 / 真实控制台保持不动 / reconfigure 缺失或异常时静默处理）
+- `tests/test_smoke_exe.py`：干净环境冒烟脚本（ZIP 结构校验通过/缺 exe 或缺使用说明/含缓存文件拒绝、解压目录校验通过/缺静态资源/说明缺 BOM/缺章节拒绝、环境变量剥离、输出编码回退）；冒烟运行时额外断言重复启动输出为合法 UTF-8（`consoleUtf8`）
 - `tests/test_real_samples.py`：`samples/real/` 五份真实样本的基准值；样本不存在时自动跳过（`samples/` 已被 gitignore）
 
 ## 目录结构

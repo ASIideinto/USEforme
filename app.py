@@ -935,12 +935,37 @@ def _probe_running(host: str, port: int) -> bool:
         return False
 
 
+def _configure_stdio(platform_name: str | None = None) -> None:
+    """Avoid garbled Chinese in console output from the frozen exe.
+
+    A real Windows console talks Unicode through ``_WindowsConsoleIO``, so it
+    already prints Chinese correctly.  Redirected / piped streams (``exe >
+    log.txt``, Git Bash, VS Code terminal) fall back to the ANSI code page
+    (cp936 / cp1252 / ...), which garbles Chinese in UTF-8 terminals and can
+    even raise ``UnicodeEncodeError`` on non-CJK locales.  Force UTF-8 for
+    those non-console streams; ``errors="replace"`` guarantees startup never
+    crashes on an exotic encoding.
+    """
+    plat = sys.platform if platform_name is None else platform_name
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            if plat == "win32" and stream.isatty():
+                continue
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main():
     import threading
     import webbrowser
 
     import uvicorn
 
+    _configure_stdio()
     parser = argparse.ArgumentParser(description="审阅文本汇总工作台")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
@@ -952,14 +977,14 @@ def main():
 
     url = f"http://{args.host}:{args.port}"
     if _probe_running(args.host, args.port):
-        print(f"工作台已在运行: {url}")
+        print(f"工作台已在运行: {url}", flush=True)
         if args.open:
             webbrowser.open(url)
         return
     if args.open:
         # give uvicorn a moment to bind before opening the browser
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    print(f"审阅文本汇总工作台: {url}")
+    print(f"审阅文本汇总工作台: {url}", flush=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

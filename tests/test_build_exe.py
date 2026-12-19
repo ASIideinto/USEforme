@@ -188,5 +188,59 @@ class FrozenDirsCase(TempDirCase):
         self.assertEqual(home, Path("D:/app"))
 
 
+class StdioEncodingCase(unittest.TestCase):
+    """app._configure_stdio: avoid garbled Chinese console output."""
+
+    class _FakeStream:
+        def __init__(self, tty: bool, *, fail: bool = False):
+            self.tty = tty
+            self.fail = fail
+            self.kw = None
+
+        def isatty(self) -> bool:
+            return self.tty
+
+        def reconfigure(self, **kw):
+            if self.fail:
+                raise ValueError("boom")
+            self.kw = kw
+
+    class _NoReconfigStream:
+        def isatty(self) -> bool:
+            return False
+
+    def _run(self, out, err, platform="win32"):
+        import app as app_module
+
+        with patch.object(sys, "stdout", out), patch.object(sys, "stderr", err):
+            app_module._configure_stdio(platform)
+        return out, err
+
+    def test_redirected_streams_forced_to_utf8(self):
+        out, err = self._run(self._FakeStream(False), self._FakeStream(False))
+        self.assertEqual(out.kw, {"encoding": "utf-8", "errors": "replace"})
+        self.assertEqual(err.kw, {"encoding": "utf-8", "errors": "replace"})
+
+    def test_real_windows_console_left_untouched(self):
+        out, err = self._run(self._FakeStream(True), self._FakeStream(True))
+        self.assertIsNone(out.kw)
+        self.assertIsNone(err.kw)
+
+    def test_posix_console_still_forced_to_utf8(self):
+        out, err = self._run(self._FakeStream(True), self._FakeStream(True), platform="linux")
+        self.assertEqual(out.kw.get("encoding"), "utf-8")
+        self.assertEqual(err.kw.get("encoding"), "utf-8")
+
+    def test_missing_stream_or_reconfigure_is_ignored(self):
+        out, err = self._run(None, self._NoReconfigStream())
+        self.assertIsNone(out)
+        self.assertFalse(hasattr(err, "reconfigure"))
+
+    def test_reconfigure_failure_is_swallowed(self):
+        out, err = self._run(self._FakeStream(False, fail=True), self._FakeStream(False, fail=True))
+        self.assertIsNone(out.kw)
+        self.assertIsNone(err.kw)
+
+
 if __name__ == "__main__":
     unittest.main()
